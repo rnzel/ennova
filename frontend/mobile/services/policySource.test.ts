@@ -2,7 +2,7 @@
 // Paradigm: Functional (policy source helper tests)
 
 import {
-  buildReleasePolicySource,
+  buildPolicySource,
   isPastReleaseDate,
   isPolicyPersonId,
   isValidReleaseDate,
@@ -15,62 +15,72 @@ describe('policy source helpers', () => {
     expect(toPolicyPersonId('release')).toBe('person_release')
     expect(isPolicyPersonId('sample_person_2')).toBe(true)
     expect(isPolicyPersonId('2sample')).toBe(false)
-    expect(isPolicyPersonId('release')).toBe(false)
+    expect(isPolicyPersonId('allow')).toBe(false)
     expect(isPolicyPersonId('Sample')).toBe(false)
   })
 
-  it('replaces matching top-level release rules case-insensitively', () => {
-    const source = [
-      'protocol family:',
-      '    may see existence of entries tagged "Family"',
-      'release letter "Fictional Letter" to sample_person when date >= 2040-05-01',
-      'default writing mode: light_fix',
-    ].join('\n')
-
-    expect(
-      buildReleasePolicySource(source, 'fictional letter', 'new_person', '2042-06-07'),
-    ).toBe(
-      [
-        'protocol family:',
-        '    may see existence of entries tagged "Family"',
-        'default writing mode: light_fix',
-        'release letter "fictional letter" to new_person when date >= 2042-06-07',
-      ].join('\n'),
-    )
+  it('generates simple permission, deny, custodian, trustee, and writing statements', () => {
+    expect(buildPolicySource({
+      beneficiaryId: 'maria',
+      accessLevel: 'summary',
+      deniedLevel: 'full_access',
+      selector: { kind: 'tag', value: 'Family' },
+      custodianId: 'adam_jr',
+      unavailableDays: '90',
+      trusteeId: 'lola',
+      writingMode: 'light_fix',
+    })).toBe([
+      'protocol maria:',
+      '    allow summary for tag "Family"',
+      '    deny full_access for tag "Family"',
+      'custodian adam_jr after 90 days unavailable',
+      'trustee is lola',
+      'default writing light_fix',
+      '',
+    ].join('\n'))
   })
 
-  it('appends a release rule when no matching title exists', () => {
-    const source = 'default writing mode: light_fix'
-    expect(
-      buildReleasePolicySource(source, 'Another Letter', 'sample_person', '2040-05-01'),
-    ).toBe(
-      `${source}\nrelease letter "Another Letter" to sample_person when date >= 2040-05-01`,
-    )
+  it('supports global existence and mention selectors', () => {
+    expect(buildPolicySource({
+      beneficiaryId: 'maria',
+      accessLevel: 'existence',
+      deniedLevel: 'none',
+      selector: { kind: 'all' },
+      custodianId: '',
+      unavailableDays: '90',
+      trusteeId: '',
+      writingMode: 'review',
+    })).toBe('protocol maria:\n    allow existence\ndefault writing review\n')
+
+    expect(buildPolicySource({
+      beneficiaryId: 'maria',
+      accessLevel: 'full_access',
+      deniedLevel: 'none',
+      selector: { kind: 'mentioning', value: 'maria' },
+      custodianId: '',
+      unavailableDays: '90',
+      trusteeId: '',
+      writingMode: 'verbatim',
+    })).toContain('allow full_access for mentioning maria')
   })
 
-  it('preserves unparseable and indented release lines before appending', () => {
-    const source = [
-      'release letter "Broken \\q" to sample_person when date >= 2040-05-01',
-      '    release letter "Fictional Letter" to sample_person when date >= 2040-05-01',
-    ].join('\n')
-    const result = buildReleasePolicySource(
-      source,
-      'Fictional Letter',
-      'new_person',
-      '2040-06-01',
-    )
-
-    expect(result).toBe(
-      `${source}\nrelease letter "Fictional Letter" to new_person when date >= 2040-06-01`,
-    )
+  it('rejects missing policy identifiers, tags, and invalid unavailability periods', () => {
+    const base = {
+      beneficiaryId: '',
+      accessLevel: 'summary' as const,
+      deniedLevel: 'none' as const,
+      selector: { kind: 'all' } as const,
+      custodianId: '',
+      unavailableDays: '90',
+      trusteeId: '',
+      writingMode: 'light_fix' as const,
+    }
+    expect(() => buildPolicySource(base)).toThrow('Select a registered beneficiary.')
+    expect(() => buildPolicySource({ ...base, beneficiaryId: 'maria', selector: { kind: 'tag', value: '' } })).toThrow('Select an entry tag.')
+    expect(() => buildPolicySource({ ...base, beneficiaryId: 'maria', custodianId: 'adam', unavailableDays: '-2' })).toThrow('whole number')
   })
 
-  it('JSON-escapes titles and validates real calendar dates', () => {
-    expect(
-      buildReleasePolicySource('', 'A "quoted"\nletter', 'sample_person', '2040-05-01'),
-    ).toBe(
-      'release letter "A \\"quoted\\"\\nletter" to sample_person when date >= 2040-05-01',
-    )
+  it('validates real calendar dates for the Letter Composer', () => {
     expect(isValidReleaseDate('2040-02-29')).toBe(true)
     expect(isValidReleaseDate('2041-02-29')).toBe(false)
     expect(isValidReleaseDate('2040-13-01')).toBe(false)

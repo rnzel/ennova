@@ -1,48 +1,58 @@
-(* Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator) *)
-(* Paradigm: Language design / EBNF for backend/app/policy/parser.py *)
+(* ENNOVA Legacy Policy Language. The concise syntax is canonical; legacy forms
+   remain accepted so existing policy records can still be interpreted. *)
 
 program                  = { NEWLINE | top_level_line }, EOF ;
-top_level_line           = protocol_block
+top_level_line           = protocol_block, [ NEWLINE ]
                          | trustee_statement, NEWLINE
-                         | global_statement, NEWLINE ;
+                         | concise_custodian_statement, NEWLINE
+                         | legacy_custody_statement, NEWLINE
+                         | legacy_release_statement, NEWLINE
+                         | concise_default_statement, NEWLINE
+                         | legacy_default_statement, NEWLINE ;
 
 protocol_block           = "protocol", identifier, ":", NEWLINE,
                            [ INDENT, protocol_line, { NEWLINE, protocol_line },
                              NEWLINE, DEDENT ] ;
-protocol_line            = grant_statement | deny_statement ;
-grant_statement          = may_see_statement | may_read_statement ;
-deny_statement           = may_not_see_statement | may_not_read_statement ;
+protocol_line            = concise_permission | legacy_permission ;
 
-may_see_statement        = "may", "see", "existence", "of", selector ;
-may_read_statement       = "may", "read", access_level, "of", selector ;
-may_not_see_statement    = "may", "not", "see", "existence", "of", selector ;
-may_not_read_statement   = "may", "not", "read", access_level, "of", selector ;
-access_level             = "summary" | "verbatim" ;
+concise_permission       = ("allow" | "deny"), permission_level,
+                           [ "for", concise_selector ] ;
+permission_level         = "existence" | "summary" | "full_access" ;
+concise_selector         = "tag", STRING
+                         | "mentioning", identifier ;
 
-selector                 = mentioning_selector | tagged_selector ;
-mentioning_selector      = "entries", "mentioning", identifier ;
-tagged_selector          = "entries", "tagged", STRING ;
+legacy_permission       = "may", [ "not" ],
+                          ("see", "existence", "of", selector
+                          | "read", ("summary" | "verbatim"), "of", selector) ;
+selector                 = "entries", ("mentioning", identifier
+                          | "tagged", STRING) ;
 
-global_statement         = release_statement
-                         | custody_statement
-                         | default_mode_statement ;
-release_statement        = "release", "letter", STRING, "to", identifier,
-                           "when", "date", ">=", DATE ;
-custody_statement        = "transfer", "custody", "to", identifier,
-                           "if", "trustee", "unavailable", "for", INTEGER, "days" ;
 trustee_statement        = "trustee", "is", identifier ;
-default_mode_statement   = "default", "writing", "mode", ":", writing_mode ;
-writing_mode             = "verbatim" | "light_fix" | "review" ;
+concise_custodian_statement
+                         = "custodian", identifier, "after", INTEGER,
+                           "days", "unavailable" ;
+legacy_custody_statement = "transfer", "custody", "to", identifier,
+                           "if", "trustee", "unavailable", "for", INTEGER,
+                           "days" ;
+concise_default_statement = "default", "writing", writing_mode ;
+legacy_default_statement = "default", "writing", "mode", ":", writing_mode ;
 
+(* Accepted for backward compatibility. The policy date no longer releases a
+   letter; new policies authorize people, while each letter stores its date. *)
+legacy_release_statement = "release", "letter", STRING, "to", identifier,
+                           "when", "date", ">=", DATE ;
+
+writing_mode             = "verbatim" | "light_fix" | "review" ;
 identifier               = IDENT ;
 IDENT                    = ? [a-z][a-z0-9_]*, excluding reserved words ? ;
-STRING                   = ? JSON-style double-quoted string; escapes are decoded ? ;
-DATE                     = ? four-digit year, two-digit month and day; valid calendar date ? ;
+STRING                   = ? JSON-style double-quoted string; escapes decoded ? ;
+DATE                     = ? valid YYYY-MM-DD calendar date ? ;
 INTEGER                  = ? one or more decimal digits ? ;
 INDENT                   = ? exactly four leading spaces before a protocol line ? ;
 DEDENT                   = ? return from one indentation level to column one ? ;
-NEWLINE                  = ? physical source-line ending; final newline is optional ? ;
+NEWLINE                  = ? physical source-line ending; final newline optional ? ;
 EOF                      = ? end of source ? ;
 
 (* Blank lines are ignored. Tabs and indentation other than zero or four spaces
-   are rejected. An empty protocol block is a protocol header without INDENT. *)
+   are rejected. An empty protocol block has a header without INDENT. Permission
+   statements without a selector apply to all diary and letter entries. *)

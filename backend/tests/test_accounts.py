@@ -20,6 +20,7 @@ from app.services.access_facts import build_app_facts
 from app.services.auth_service import (
     LOGIN_DELAY_BASE_SECONDS,
     AuthService,
+    normalize_username,
 )
 from app.services.diary_service import DiaryService
 from app.services.grounded_qa import GroundedQAService
@@ -76,6 +77,52 @@ def test_username_rules_and_normalized_uniqueness():
         service.register_owner(" lola ", "other@example.com", "another-password-123")
     with pytest.raises(ValueError):
         service.register_owner("bad name", "bad@example.com", "another-password-123")
+
+
+@pytest.mark.parametrize(
+    ("username", "expected"),
+    [
+        ("ab", None),
+        ("abc", "abc"),
+        ("a" * 64, "a" * 64),
+        ("a" * 65, None),
+    ],
+)
+def test_username_length_boundaries(username, expected):
+    if expected is None:
+        with pytest.raises(ValueError):
+            normalize_username(username)
+    else:
+        assert normalize_username(username) == expected
+
+
+@pytest.mark.parametrize("character", list("abcdefghijklmnopqrstuvwxyz0123456789_.-"))
+def test_username_accepts_each_allowed_character(character):
+    assert normalize_username(f"a{character}b") == f"a{character}b"
+
+
+@pytest.mark.parametrize("character", ["@", "+", " "])
+def test_username_rejects_disallowed_characters(character):
+    with pytest.raises(ValueError):
+        normalize_username(f"ab{character}c")
+
+
+@pytest.mark.parametrize("username", [".ab", "ab.", "_ab", "ab_", "-ab", "ab-", "a..b", "a__b", "a--b"])
+def test_username_allows_special_characters_at_edges_and_consecutively(username):
+    assert normalize_username(username) == username
+
+
+def test_username_nfkc_trimming_case_normalization_and_uniqueness():
+    assert normalize_username("  ＦＯＯ  ") == "foo"
+    assert normalize_username("\u0085foo\u0085") == "foo"
+    assert normalize_username("LoLa") == normalize_username("lola")
+    with pytest.raises(ValueError):
+        normalize_username("\ufefffoo\ufeff")
+
+    service, _, _ = make_service()
+    service.register_owner("LoLa", "lola@example.com", "first-long-password-123")
+    with pytest.raises(ConflictError):
+        service.register_owner("lola", "other@example.com", "second-long-password-123")
 
 
 def test_beneficiary_username_differs_from_registered_person_id():

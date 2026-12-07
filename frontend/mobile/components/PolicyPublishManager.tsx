@@ -9,14 +9,11 @@ import { colors, spacing } from '@/constants/theme'
 
 export function PolicyPublishManager() {
   const {
-    pendingReleaseSource,
-    pendingReleaseError,
     policyConfirmation,
     policyConfirmationError,
     policyFrozen,
     isPublishingPolicy,
     cancelPolicyConfirmation,
-    retryPendingRelease,
     confirmPolicyUpdate,
   } = useAppData()
   const { accessToken } = useAuth()
@@ -25,29 +22,6 @@ export function PolicyPublishManager() {
 
   return (
     <>
-      {pendingReleaseSource ? (
-        <View accessibilityRole="alert" style={styles.pendingNotice}>
-          <Text style={styles.pendingTitle}>
-            Letter saved, but the release date was not set.
-          </Text>
-          {pendingReleaseError ? (
-            <Text style={styles.pendingMessage}>{pendingReleaseError}</Text>
-          ) : null}
-          <ActionButton
-            accessibilityLabel="Retry setting the letter release date"
-            disabled={policyFrozen || !accessToken}
-            label={
-              policyFrozen
-                ? 'Policy is frozen'
-                : accessToken
-                  ? 'Retry release date'
-                  : 'Sign in to retry'
-            }
-            onPress={retryPendingRelease}
-            variant="secondary"
-          />
-        </View>
-      ) : null}
       <Modal
         animationType="slide"
         onRequestClose={cancelPolicyConfirmation}
@@ -121,23 +95,6 @@ export function PolicyPublishManager() {
 }
 
 const styles = StyleSheet.create({
-  pendingNotice: {
-    gap: spacing.sm,
-    padding: spacing.md,
-    borderBottomWidth: 1,
-    borderColor: colors.warningInk,
-    backgroundColor: colors.warning,
-  },
-  pendingTitle: {
-    color: colors.warningInk,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  pendingMessage: {
-    color: colors.warningInk,
-    fontSize: 12,
-    lineHeight: 17,
-  },
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(7, 58, 92, 0.45)',

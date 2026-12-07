@@ -1,6 +1,7 @@
 protocol maria:
-    may see existence of entries mentioning maria
-    may read summary of entries tagged "Family"
-release letter "To my daughter" to maria when date >= 2040-05-01
-transfer custody to adam_jr if trustee unavailable for 90 days
-default writing mode: light_fix
+    allow existence for mentioning maria
+    allow summary for tag "Family"
+    allow full_access for tag "Letters"
+    deny full_access for tag "Private"
+custodian adam_jr after 90 days unavailable
+default writing light_fix

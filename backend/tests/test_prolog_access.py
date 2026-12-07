@@ -13,6 +13,7 @@ from app.policy import (
     AccessRequest,
     AppFacts,
     EntryFact,
+    LetterStatusRequest,
     PrologAccessBridge,
     interpret,
     parse,
@@ -70,6 +71,8 @@ ACTIVE_FACTS = AppFacts(
         ("e_letter", "Letters"),
     ),
     letters=(("e_letter", "To my daughter"),),
+    letter_release_dates=(("e_letter", date(2040, 5, 1)),),
+    letter_recipients=(("e_letter", "maria"),),
 )
 
 
@@ -137,7 +140,8 @@ def test_maria_scenario_parses_interprets_loads_and_queries_in_one_batch(
     assert interpret(policy) == (
         "grant(maria, existence, mentioning(maria)).",
         "grant(maria, summary, tagged(family)).",
-        "release(maria, 'To my daughter', date(2040,5,1)).",
+        "grant(maria, verbatim, tagged(letters)).",
+        "deny(maria, verbatim, tagged(private)).",
         "custody_rule(adam_jr, trustee_unavailable, 90).",
         "default_mode(light_fix).",
     )
@@ -145,6 +149,54 @@ def test_maria_scenario_parses_interprets_loads_and_queries_in_one_batch(
     decisions = bridge.can_access_many(policy, _app_facts("active"), _requests(rows))
 
     assert decisions == tuple(row["Expected"] for row in rows)
+
+
+def test_saved_letter_date_is_authoritative_and_recipient_is_required(
+    bridge: PrologAccessBridge,
+):
+    policy = parse(
+        'protocol maria:\n'
+        '    allow full_access for tag "Letters"\n'
+        'release letter "To my daughter" to maria when date >= 2030-01-01\n'
+    )
+    requests = (
+        AccessRequest("maria", "e_letter", "verbatim", date(2040, 4, 30)),
+        AccessRequest("maria", "e_letter", "verbatim", date(2040, 5, 1)),
+        AccessRequest("nora", "e_letter", "verbatim", date(2045, 1, 1)),
+    )
+    assert bridge.can_access_many(policy, ACTIVE_FACTS, requests) == (
+        "deny",
+        "allow",
+        "deny",
+    )
+
+    status = bridge.letter_status_many(
+        policy,
+        ACTIVE_FACTS,
+        (
+            LetterStatusRequest("maria", "To my daughter", date(2040, 4, 30)),
+            LetterStatusRequest("maria", "To my daughter", date(2040, 5, 1)),
+            LetterStatusRequest("nora", "To my daughter", date(2040, 4, 30)),
+        ),
+    )
+    assert status == ("not_yet", "released", "none")
+
+
+def test_letter_requires_policy_grant_and_deny_overrides_grant(
+    bridge: PrologAccessBridge,
+):
+    today = date(2040, 5, 1)
+    assert bridge.can_access(parse(""), ACTIVE_FACTS, AccessRequest(
+        "maria", "e_letter", "verbatim", today
+    )) == "deny"
+    denied = parse(
+        'protocol maria:\n'
+        '    allow full_access for tag "Letters"\n'
+        '    deny full_access for tag "Letters"\n'
+    )
+    assert bridge.can_access(
+        denied, ACTIVE_FACTS, AccessRequest("maria", "e_letter", "verbatim", today)
+    ) == "deny"
 
 
 def test_access_rules_are_driven_by_the_documented_table(bridge: PrologAccessBridge):
@@ -301,6 +353,8 @@ def test_bridge_transports_unicode_policy_atoms_as_utf8(bridge: PrologAccessBrid
         death_triggered=True,
         entries=(EntryFact("letter_snowman", "letter"),),
         letters=(("letter_snowman", "Letter ☃"),),
+        letter_release_dates=(("letter_snowman", date(2040, 5, 1)),),
+        letter_recipients=(("letter_snowman", "maria"),),
     )
 
     assert bridge.can_access(

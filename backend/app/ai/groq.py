@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from typing import Any
@@ -88,7 +89,11 @@ class GroqClient:
         try:
             result = self._client.chat.completions.create(**request)
         except Exception as error:
-            # SDK exceptions can include request details; expose only their class.
+            # Keep operational diagnostics useful without logging prompts,
+            # provider messages, credentials, or request objects.
+            logging.getLogger(__name__).warning(
+                "Groq completion failed (%s)", type(error).__name__
+            )
             raise AIServiceUnavailable(detail=type(error).__name__) from None
         if time.monotonic() >= deadline:
             raise AIServiceUnavailable(detail="model question deadline exceeded")

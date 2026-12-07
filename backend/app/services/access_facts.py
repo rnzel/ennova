@@ -11,6 +11,7 @@ def build_app_facts(
     records: tuple[StoredEntry, ...],
     registered_people: tuple[str, ...],
     *,
+    account_person_ids: tuple[tuple[str, str], ...] = (),
     death_triggered: bool,
     policy_frozen: bool,
 ) -> AppFacts:
@@ -33,6 +34,9 @@ def build_app_facts(
     if not isinstance(policy_frozen, bool):
         raise TypeError("policy_frozen must be a bool.")
 
+    person_id_by_account = dict(account_person_ids)
+    if len(person_id_by_account) != len(account_person_ids):
+        raise ValueError("account_person_ids must not contain duplicate account IDs.")
     return AppFacts(
         registered_people=tuple(person.casefold() for person in registered_people),
         death_triggered=death_triggered,
@@ -44,14 +48,33 @@ def build_app_facts(
             (record.entry.entry_id, name.casefold())
             for record in records
             for name in record.names
+        ) + tuple(
+            (record.entry.entry_id, person_id_by_account[account_id].casefold())
+            for record in records
+            for account_id in record.mentioned_account_ids
+            if account_id in person_id_by_account
         ),
         entry_tags=tuple(
             (record.entry.entry_id, topic.casefold())
             for record in records
             for topic in record.topics
+        ) + tuple(
+            (record.entry.entry_id, "letters")
+            for record in records
+            if isinstance(record.entry, LetterEntry)
         ),
         letters=tuple(
             (record.entry.entry_id, record.entry.title)
+            for record in records
+            if isinstance(record.entry, LetterEntry)
+        ),
+        letter_release_dates=tuple(
+            (record.entry.entry_id, record.entry.release_date)
+            for record in records
+            if isinstance(record.entry, LetterEntry)
+        ),
+        letter_recipients=tuple(
+            (record.entry.entry_id, record.entry.recipient)
             for record in records
             if isinstance(record.entry, LetterEntry)
         ),

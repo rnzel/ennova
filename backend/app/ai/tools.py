@@ -10,7 +10,7 @@ from typing import Mapping
 
 from app.ai.prompts import LETTER_NOT_YET_MESSAGE, NEUTRAL_REPLY
 from app.ai.summaries import SummaryStore
-from app.domain.diary import LetterEntry, StoredEntry
+from app.domain.diary import DiaryEntry, LetterEntry, StoredEntry
 from app.domain.processing import EntryData, hash_entry
 from app.errors import AccessDenied, TamperDetected
 from app.policy import AccessLevel, LetterStatus
@@ -66,6 +66,9 @@ def verify_entry(record: StoredEntry) -> bool:
     ]
     metadata.extend(("name", name) for name in record.names)
     metadata.extend(("topic", topic) for topic in record.topics)
+    metadata.extend(("mentioned_account_id", account_id) for account_id in record.mentioned_account_ids)
+    if isinstance(entry, DiaryEntry) and entry.title is not None:
+        metadata.append(("title", entry.title))
     if isinstance(entry, LetterEntry):
         metadata.extend(
             (("title", entry.title), ("recipient", entry.recipient))

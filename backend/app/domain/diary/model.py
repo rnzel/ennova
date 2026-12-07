@@ -83,7 +83,24 @@ class Entry(ABC):
 class DiaryEntry(Entry):
     """An original diary entry."""
 
-    __slots__ = ()
+    __slots__ = ("_title",)
+
+    def __init__(
+        self,
+        entry_id: str,
+        created_at: datetime,
+        original_content: str,
+        tags: tuple[str, ...] = (),
+        title: str | None = None,
+    ) -> None:
+        super().__init__(entry_id, created_at, original_content, tags)
+        if title is not None:
+            title = _require_nonempty(title, "title")
+        self._title = title
+
+    @property
+    def title(self) -> str | None:
+        return self._title
 
     @property
     def kind(self) -> str:
@@ -94,7 +111,7 @@ class DiaryEntry(Entry):
 class LetterEntry(Entry):
     """An original letter entry with recipient and release metadata."""
 
-    __slots__ = ("_title", "_recipient", "_release_date")
+    __slots__ = ("_title", "_recipient", "_release_date", "_status")
 
     def __init__(
         self,
@@ -105,6 +122,8 @@ class LetterEntry(Entry):
         recipient: str,
         release_date: date,
         tags: tuple[str, ...] = (),
+        *,
+        status: str = "private",
     ) -> None:
         """Create a letter with explicit recipient and required release date."""
         super().__init__(entry_id, created_at, original_content, tags)
@@ -113,6 +132,9 @@ class LetterEntry(Entry):
         if not isinstance(release_date, date) or isinstance(release_date, datetime):
             raise TypeError("release_date must be a date.")
         self._release_date = release_date
+        if status != "private":
+            raise ValueError("A newly stored letter must remain private.")
+        self._status = status
 
     @property
     def title(self) -> str:
@@ -128,6 +150,11 @@ class LetterEntry(Entry):
     def release_date(self) -> date:
         """Return the required release date."""
         return self._release_date
+
+    @property
+    def status(self) -> str:
+        """Return the stored privacy state, independent of release authorization."""
+        return self._status
 
     @property
     def kind(self) -> str:

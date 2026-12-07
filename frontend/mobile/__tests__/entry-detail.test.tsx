@@ -1,68 +1,102 @@
-// Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
-// Paradigm: n/a (interface tests)
-
 import type { ReactNode } from 'react'
-import { act, render, waitFor } from '@testing-library/react-native'
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import EntryDetailScreen from '@/app/entries/[id]'
 import { AppDataProvider } from '@/context/AppDataProvider'
 import { AuthProvider, useAuth } from '@/context/AuthProvider'
 
 jest.mock('expo-router', () => ({
-  Link: ({ children }: { children: ReactNode }) =>
-    require('react').createElement(require('react-native').Text, null, children),
+  Link: ({ children }: { children: ReactNode }) => require('react').createElement(require('react-native').Text, null, children),
   useLocalSearchParams: () => ({ id: 'fictional-letter' }),
 }))
 
 let authContext: ReturnType<typeof useAuth> | null = null
+let requests: string[] = []
+let detailMode: 'success' | 'failure' | 'deferred' = 'success'
+let finishDetail: ((response: Response) => void) | null = null
+let mockEntryKind: 'diary' | 'letter' = 'letter'
+let mockMentionIds: string[] = []
 
-function AuthCapture() {
-  authContext = useAuth()
-  return null
+function AuthCapture() { authContext = useAuth(); return null }
+function response(payload: unknown, status = 200) {
+  return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(payload) } as Response
+}
+function TestApp() {
+  return <AuthProvider><AppDataProvider><AuthCapture /><EntryDetailScreen /></AppDataProvider></AuthProvider>
 }
 
 describe('EntryDetailScreen', () => {
   beforeEach(() => {
     process.env.EXPO_PUBLIC_API_BASE_URL = 'http://localhost:5000'
     authContext = null
-    globalThis.fetch = jest.fn().mockImplementation(async (url: string) => {
+    requests = []
+    detailMode = 'success'
+    finishDetail = null
+    mockEntryKind = 'letter'
+    mockMentionIds = []
+    const token = `header.${btoa(JSON.stringify({ role: 'owner', sub: 'owner-id', owner_id: 'owner-id' }))}.signature`
+    globalThis.fetch = jest.fn().mockImplementation((url: string) => {
       const path = new URL(url).pathname
-      const payload = path === '/auth/login'
-        ? { access_token: 'fictional-token', token_type: 'Bearer' }
-        : {
-            entries: [{
-              entry_id: 'fictional-letter',
-              kind: 'letter',
-              created_at: '2040-01-01T00:00:00Z',
-              topics: [],
-              disclaimer: 'Fictional backend disclaimer.',
-            }],
-          }
-      return {
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify(payload),
-      } as Response
+      requests.push(path)
+      if (path === '/auth/login') return Promise.resolve(response({ access_token: token, token_type: 'Bearer' }))
+      if (path === '/entries') return Promise.resolve(response({ entries: [{
+        entry_id: 'fictional-letter', kind: mockEntryKind, created_at: '2040-01-01T00:00:00Z', topics: [], disclaimer: 'Fictional backend disclaimer.',
+      }] }))
+      if (path === '/entries/fictional-letter') {
+        if (detailMode === 'failure') return Promise.resolve(response({ code: 'not_found' }, 404))
+        const payload = { entry_id: 'fictional-letter', kind: mockEntryKind, created_at: '2040-01-01T00:00:00Z', content: 'Complete original saved letter text.', topics: ['family'], title: 'A Letter for Maria', recipient: 'maria', release_date: '2045-04-03', mentioned_account_ids: mockMentionIds, disclaimer: 'Fictional backend disclaimer.' }
+        if (detailMode === 'deferred') return new Promise((resolve) => { finishDetail = resolve })
+        return Promise.resolve(response(payload))
+      }
+      throw new Error(`Unexpected request: ${path}`)
     })
   })
 
-  it('displays the server disclaimer on an API letter record', async () => {
-    const view = await render(
-      <AuthProvider>
-        <AppDataProvider>
-          <AuthCapture />
-          <EntryDetailScreen />
-        </AppDataProvider>
-      </AuthProvider>,
-    )
-
+  async function signIn(view: Awaited<ReturnType<typeof render>>) {
     await act(async () => {
       if (!authContext) throw new Error('Auth context was not captured')
       await authContext.login('fictional-owner', 'fictional-password')
     })
+    return view
+  }
 
-    await waitFor(() => {
-      expect(view.getByText('Fictional backend disclaimer.')).toBeTruthy()
-    })
-    expect(view.getByText('LETTER OF WISHES')).toBeTruthy()
+  it('loads and displays full saved content and letter metadata on open', async () => {
+    const view = await render(<TestApp />)
+    await signIn(view)
+
+    expect(await view.findByText('Complete original saved letter text.')).toBeTruthy()
+    expect(view.getByText('A Letter for Maria')).toBeTruthy()
+    expect(view.getByText('Recipient: maria')).toBeTruthy()
+    expect(view.getByText('Release date: 2045-04-03')).toBeTruthy()
+    expect(requests).toContain('/entries/fictional-letter')
+    expect(requests).toContain('/entries')
+  })
+
+  it('shows persisted account references when reopening a diary entry', async () => {
+    mockEntryKind = 'diary'
+    mockMentionIds = ['account-sister', 'account-brother']
+    const view = await render(<TestApp />)
+    await signIn(view)
+
+    expect(await view.findByText('Mentioned accounts · no access granted')).toBeTruthy()
+    expect(view.getByText('account-sister')).toBeTruthy()
+    expect(view.getByText('account-brother')).toBeTruthy()
+  })
+
+  it('shows a loading state until the detail response arrives', async () => {
+    detailMode = 'deferred'
+    const view = await render(<TestApp />)
+    await signIn(view)
+    expect(await view.findByText('Loading entry content…')).toBeTruthy()
+    await act(async () => { finishDetail?.(response({ entry_id: 'fictional-letter', kind: 'letter', created_at: '2040-01-01T00:00:00Z', content: 'Loaded after delay.', topics: [], title: 'Delayed letter', recipient: 'maria', release_date: '2045-04-03' })) })
+    expect(await view.findByText('Loaded after delay.')).toBeTruthy()
+  })
+
+  it('shows a retrieval error and retry action instead of empty content on failure', async () => {
+    detailMode = 'failure'
+    const view = await render(<TestApp />)
+    await signIn(view)
+    expect(await view.findByText('This entry could not be found in your journal.')).toBeTruthy()
+    expect(view.getByRole('button', { name: 'Retry loading entry' })).toBeTruthy()
+    expect(view.queryByText(/Entry content is unavailable/)).toBeNull()
   })
 })

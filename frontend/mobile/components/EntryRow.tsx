@@ -5,7 +5,6 @@ import { Link } from 'expo-router'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { colors } from '@/constants/theme'
 import type { DiaryEntry } from '@/types'
-import { VisibilityBadge } from './VisibilityBadge'
 
 export function EntryRow({ entry }: { entry: DiaryEntry }) {
   return (
@@ -15,14 +14,13 @@ export function EntryRow({ entry }: { entry: DiaryEntry }) {
     >
       <Pressable
         accessibilityRole="link"
-        accessibilityLabel={`${entry.title}, ${entry.date}, ${entry.visibility}`}
+        accessibilityLabel={`${entry.title}, ${entry.date}`}
         style={({ pressed }) => [styles.row, pressed && styles.pressed]}
       >
         <View style={styles.copy}>
           <Text style={styles.title} numberOfLines={1}>{entry.title}</Text>
           <Text style={styles.meta}>{entry.date} · {entry.writingMode}</Text>
           <Text style={styles.summary} numberOfLines={2}>{entry.summary}</Text>
-          <VisibilityBadge visibility={entry.visibility} />
         </View>
         <Text style={styles.arrow}>›</Text>
       </Pressable>

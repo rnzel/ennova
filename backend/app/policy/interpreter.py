@@ -6,6 +6,7 @@ import re
 import unicodedata
 
 from .ast_nodes import (
+    AllEntriesSelector,
     DefaultWritingMode,
     MayNotRead,
     MayNotSeeExistence,
@@ -64,12 +65,14 @@ def _atom(value: str) -> str:
     return quote_prolog_atom(normalized)
 
 
-def _selector_term(selector: MentioningSelector | TaggedSelector) -> str:
+def _selector_term(selector: MentioningSelector | TaggedSelector | AllEntriesSelector) -> str:
     """Serialize a selector as the specified Prolog term."""
     if isinstance(selector, MentioningSelector):
         return f"mentioning({_atom(selector.name)})"
     if isinstance(selector, TaggedSelector):
         return f"tagged({_atom(selector.tag)})"
+    if isinstance(selector, AllEntriesSelector):
+        return "all_entries"
     raise TypeError("Unsupported selector AST node.")
 
 

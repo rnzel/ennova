@@ -51,12 +51,14 @@ class DiaryService:
         people: tuple[PersonReference, ...] = (),
         *,
         tags: tuple[str, ...] = (),
+        mentioned_account_ids: tuple[str, ...] = (),
+        title: str | None = None,
     ) -> StoredEntry:
         """Create and append a diary entry using the caller-supplied timestamp."""
         self._validate_timestamp(timestamp)
         entry_tags = _combined_tags(original_content, tags)
-        entry = DiaryEntry(entry_id, timestamp, original_content, entry_tags)
-        return self._add_entry(owner_id, entry, people)
+        entry = DiaryEntry(entry_id, timestamp, original_content, entry_tags, title)
+        return self._add_entry(owner_id, entry, people, mentioned_account_ids)
 
     def add_letter_entry(
         self,
@@ -70,6 +72,7 @@ class DiaryService:
         *,
         release_date: date,
         tags: tuple[str, ...] = (),
+        mentioned_account_ids: tuple[str, ...] = (),
     ) -> StoredEntry:
         """Append a letter with descriptive release metadata.
 
@@ -99,7 +102,7 @@ class DiaryService:
             raise ValueError(
                 "A letter with this title already exists for this owner."
             )
-        return self._add_entry(owner_id, entry, people)
+        return self._add_entry(owner_id, entry, people, mentioned_account_ids)
 
     def get_entry(self, owner_id: str, entry_id: str) -> StoredEntry | None:
         """Read an entry without verifying its chain; access checks happen outside."""
@@ -140,6 +143,7 @@ class DiaryService:
         owner_id: str,
         entry: Entry,
         people: tuple[PersonReference, ...],
+        mentioned_account_ids: tuple[str, ...] = (),
     ) -> StoredEntry:
         """Extract metadata, hash original data, and append one record."""
         if not isinstance(owner_id, str) or not owner_id.strip():
@@ -147,6 +151,10 @@ class DiaryService:
         normalized_content = normalize(entry.original_content)
         names = extract_names(normalized_content, people)
         topics = tuple(dict.fromkeys((*entry.tags, *extract_topics(normalized_content))))
+        if (not isinstance(mentioned_account_ids, tuple)
+                or any(not isinstance(item, str) or not item for item in mentioned_account_ids)
+                or len(set(mentioned_account_ids)) != len(mentioned_account_ids)):
+            raise ValueError("mentioned_account_ids must be unique account IDs.")
 
         metadata = [
             ("entry_id", entry.entry_id),
@@ -155,6 +163,9 @@ class DiaryService:
         ]
         metadata.extend(("name", name) for name in names)
         metadata.extend(("topic", topic) for topic in topics)
+        metadata.extend(("mentioned_account_id", account_id) for account_id in mentioned_account_ids)
+        if isinstance(entry, DiaryEntry) and entry.title is not None:
+            metadata.append(("title", entry.title))
         if isinstance(entry, LetterEntry):
             metadata.extend(
                 (("title", entry.title), ("recipient", entry.recipient))
@@ -168,7 +179,7 @@ class DiaryService:
         )
         previous_hash = self._repository.head_hash(owner_id) or ""
         chain_entry = hash_entry(entry_data, previous_hash)
-        record = StoredEntry(owner_id, entry, names, topics, chain_entry)
+        record = StoredEntry(owner_id, entry, names, topics, chain_entry, mentioned_account_ids)
         self._repository.append(record)
         return record
 

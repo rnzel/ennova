@@ -11,6 +11,11 @@ from app.ai.client import FakeModelClient, ModelResponse, ToolCall
 from app.ai.prompts import NEUTRAL_REPLY
 from app.ai.summaries import FakeSummarizer
 from app.errors import AIServiceUnavailable, LETTER_OF_WISHES_DISCLAIMER
+from app.extensions import db
+from app.infrastructure.sql_persistence import SQLAlchemyEntryRepository
+from app.infrastructure.sql_user_repository import SQLAlchemyUserRepository
+from app.models.application_persistence import DiaryEntryRecord
+from sqlalchemy import update
 
 
 class Clock:
@@ -36,15 +41,22 @@ def build_app(
         "JWT_SECRET_KEY": "j" * 32,
         "RATELIMIT_ENABLED": True,
         "APP_TIMEZONE": "Asia/Manila",
+        "SQLALCHEMY_DATABASE_URI": "sqlite://",
     }
     if swipl_executable is not None:
         config_overrides["SWIPL_EXECUTABLE"] = swipl_executable
-    return create_app(
+    app = create_app(
         clock=actual_clock,
         model_client=model_client,
         summarizer=summarizer or FakeSummarizer(),
         config_overrides=config_overrides,
-    ), actual_clock
+        user_repository=SQLAlchemyUserRepository(),
+        entry_repository=SQLAlchemyEntryRepository(),
+    )
+    # Each API test application gets its own disposable in-memory SQLite database.
+    with app.app_context():
+        db.create_all()
+    return app, actual_clock
 
 
 def register_owner(client):
@@ -60,8 +72,168 @@ def register_owner(client):
     return login.get_json()["access_token"]
 
 
+def test_username_availability_is_minimal_normalized_and_rate_limited():
+    app, _ = build_app()
+    client = app.test_client()
+    assert client.get("/auth/username-availability?username=New_User").get_json() == {"available": True}
+    client.post("/auth/register-owner", json={"username": " Taken ", "email": "taken@example.com", "password": "long-password-123"})
+    response = client.get("/auth/username-availability?username=%20TAKEN%20")
+    assert response.status_code == 200
+    assert response.get_json() == {"available": False}
+    assert set(response.get_json()) == {"available"}
+    assert client.get("/auth/username-availability?username=ab").status_code == 400
+    for _ in range(17):
+        last = client.get("/auth/username-availability?username=another_name")
+    assert last.status_code == 200
+    assert client.get("/auth/username-availability?username=another_name").status_code == 429
+
+
+def test_username_availability_rejects_invalid_characters():
+    app, _ = build_app()
+    response = app.test_client().get("/auth/username-availability?username=bad%20name")
+    assert response.status_code == 400
+
+
 def auth(token):
     return {"Authorization": f"Bearer {token}"}
+
+
+def register_another_owner(client, username):
+    client.post("/auth/register-owner", json={"username": username, "email": f"{username}@example.com", "password": "owner-password-456"})
+    return client.post("/auth/login", json={"username": username, "password": "owner-password-456"}).get_json()["access_token"]
+
+
+def register_verified_recipient(client, owner_token, person_id, username):
+    invitation = client.post(
+        "/invitations",
+        headers=auth(owner_token),
+        json={"person_id": person_id, "expires_at": "2040-05-02T00:00:00+00:00"},
+    )
+    assert invitation.status_code == 201
+    registered = client.post("/auth/register-beneficiary", json={
+        "invitation_code": invitation.get_json()["invitation_code"],
+        "username": username,
+        "email": f"{username}@example.com",
+        "password": "beneficiary-password-123",
+    })
+    assert registered.status_code == 201
+    return person_id
+
+
+def test_authenticated_account_search_is_minimal_bounded_and_excludes_requester():
+    app, _ = build_app()
+    client = app.test_client()
+    owner = register_owner(client)
+    register_another_owner(client, "lola_sister")
+    register_another_owner(client, "lola_sibling")
+    response = client.get("/accounts/search?q=lola_s", headers=auth(owner))
+    assert response.status_code == 200
+    assert [item["username"] for item in response.get_json()["results"]] == ["lola_sibling", "lola_sister"]
+    assert all(set(item) == {"account_id", "username", "display_name"} for item in response.get_json()["results"])
+    assert client.get("/accounts/search?q=lo").status_code == 401
+    assert client.get("/accounts/search?q=x", headers=auth(owner)).status_code == 400
+
+
+def test_letter_recipients_are_verified_owner_scoped_and_finalization_requires_confirmation():
+    app, _ = build_app()
+    client = app.test_client()
+    owner_token = register_owner(client)
+    other_owner_token = register_another_owner(client, "letter_other_owner")
+    register_verified_recipient(client, owner_token, "maria", "maria_letter_recipient")
+    beneficiary_token = client.post("/auth/login", json={
+        "username": "maria_letter_recipient", "password": "beneficiary-password-123",
+    }).get_json()["access_token"]
+    beneficiary_account_id = client.get("/auth/me", headers=auth(beneficiary_token)).get_json()["account_id"]
+
+    recipients = client.get("/auth/beneficiaries", headers=auth(owner_token))
+    assert recipients.status_code == 200
+    assert recipients.get_json()["results"] == [{
+        "recipient_id": "maria",
+        "account_id": beneficiary_account_id,
+        "username": "maria_letter_recipient",
+        "relationship": None,
+    }]
+    assert client.get("/auth/beneficiaries", headers=auth(other_owner_token)).get_json()["results"] == []
+
+    base = {
+        "entry_id": "letter-private",
+        "kind": "letter",
+        "content": "A private letter.",
+        "title": "For Maria",
+        "recipient_id": "maria",
+        "scheduled_release_date": "2040-05-01",
+    }
+    assert client.post("/entries", headers=auth(owner_token), json=base).status_code == 400
+    assert client.get("/entries/letter-private", headers=auth(owner_token)).status_code == 404
+    unverified = {**base, "confirmed": True, "entry_id": "letter-unverified", "recipient_id": "not_a_beneficiary"}
+    assert client.post("/entries", headers=auth(owner_token), json=unverified).status_code == 400
+
+    saved = client.post("/entries", headers=auth(owner_token), json={**base, "confirmed": True})
+    assert saved.status_code == 201
+    assert saved.get_json()["letter_status"] == "private"
+    assert saved.get_json()["recipient_id"] == "maria"
+    assert saved.get_json()["scheduled_release_date"] == "2040-05-01"
+    assert client.get("/entries/letter-private", headers=auth(beneficiary_token)).status_code == 403
+    with app.app_context():
+        owner_id = app.extensions["auth_service"].account_from_token(owner_token).owner_id
+        stored = app.extensions["diary_service"].get_entry(owner_id, "letter-private")
+        assert stored.entry.status == "private"
+
+
+def test_account_search_caps_results_at_ten_and_supports_exact_names():
+    app, _ = build_app()
+    client = app.test_client()
+    owner = register_owner(client)
+    service = app.extensions["auth_service"]
+    with app.app_context():
+        for index in range(12):
+            service.register_owner(f"match_{index:02d}", f"match_{index:02d}@example.com", "a-long-search-password")
+    response = client.get("/accounts/search?q=match_", headers=auth(owner))
+    assert response.status_code == 200 and len(response.get_json()["results"]) == 10
+    exact = client.get("/accounts/search?q=match_00", headers=auth(owner))
+    assert [item["username"] for item in exact.get_json()["results"]] == ["match_00"]
+
+
+def test_existing_account_invitation_acceptance_links_account_without_creating_one_or_granting_access():
+    app, _ = build_app()
+    client = app.test_client()
+    owner_token = register_owner(client)
+    recipient_token = register_another_owner(client, "existing_person")
+    recipient = client.get("/auth/me", headers=auth(recipient_token)).get_json()
+    with app.app_context():
+        before = app.extensions["auth_service"]._repository.get_by_username("existing_person")
+    found = client.get("/accounts/search?q=EXISTING", headers=auth(owner_token)).get_json()["results"]
+    assert len(found) == 1 and found[0]["account_id"] == recipient["account_id"]
+    sent = client.post("/invitations/existing", headers=auth(owner_token), json={"account_id": recipient["account_id"], "relationship": "daughter"})
+    assert sent.status_code == 201
+    invitation = sent.get_json()
+    assert client.post("/invitations/existing", headers=auth(owner_token), json={"account_id": recipient["account_id"], "relationship": "daughter"}).status_code == 400
+    pending = client.get("/invitations/incoming", headers=auth(recipient_token)).get_json()["results"]
+    assert pending[0]["status"] == "pending"
+    accepted = client.post(f"/invitations/{invitation['invitation_id']}/accept", headers=auth(recipient_token), json={})
+    assert accepted.get_json()["status"] == "accepted"
+    with app.app_context():
+        assert app.extensions["auth_service"]._repository.get_by_username("existing_person") == before
+        linked = app.extensions["auth_service"]._repository.list_relationships_for_account(recipient["account_id"])
+    assert len(linked) == 1 and linked[0].relationship == "daughter"
+    denied = client.post("/ask", headers=auth(recipient_token), json={"question": "What is in the diary?", "owner_id": linked[0].owner_id})
+    assert denied.status_code == 200 and denied.get_json()["answer"] == NEUTRAL_REPLY
+    assert client.post(f"/invitations/{invitation['invitation_id']}/accept", headers=auth(recipient_token), json={}).status_code == 400
+
+
+def test_existing_account_invitation_decline_and_wrong_recipient_are_rejected():
+    app, _ = build_app()
+    client = app.test_client()
+    owner_token = register_owner(client)
+    recipient_token = register_another_owner(client, "invite_target")
+    stranger_token = register_another_owner(client, "invite_stranger")
+    target = client.get("/auth/me", headers=auth(recipient_token)).get_json()
+    invitation = client.post("/invitations/existing", headers=auth(owner_token), json={"account_id": target["account_id"], "relationship": "sister"}).get_json()
+    path = f"/invitations/{invitation['invitation_id']}/decline"
+    assert client.post(path, headers=auth(stranger_token), json={}).status_code == 400
+    assert client.post(path, headers=auth(recipient_token), json={}).get_json()["status"] == "declined"
+    with app.app_context():
+        assert app.extensions["auth_service"]._repository.list_relationships_for_account(target["account_id"]) == ()
 
 
 def test_factory_starts_without_provider_and_ask_is_neutral():
@@ -97,10 +269,262 @@ def test_owner_entry_is_saved_and_summary_failure_does_not_change_response():
     assert "summary" not in response.get_json()
 
 
+def test_entry_writing_modes_return_separate_results_and_keep_original_unchanged():
+    model = FakeModelClient((
+        ModelResponse('{"content":"  A line\\nwith exact spacing  ","suggestions":[]}'),
+        ModelResponse('{"content":"word word","suggestions":["Consider avoiding the repeated word."]}'),
+    ))
+    app, _ = build_app(model_client=model)
+    client = app.test_client()
+    token = register_owner(client)
+    original = "  A line\r\nwith exact spacing  "
+    verbatim = client.post("/entries", headers=auth(token), json={
+        "entry_id": "mode-verbatim", "kind": "diary", "content": original,
+        "writing_mode": "verbatim",
+    })
+    assert verbatim.status_code == 201
+    assert verbatim.get_json()["processed_content"] == original
+    light_fix = client.post("/entries", headers=auth(token), json={
+        "entry_id": "mode-light", "kind": "diary", "content": original,
+        "writing_mode": "light_fix",
+    })
+    assert light_fix.status_code == 201
+    assert light_fix.get_json()["processed_content"] == "  A line\nwith exact spacing  "
+    review = client.post("/entries", headers=auth(token), json={
+        "entry_id": "mode-review", "kind": "diary", "content": "word word",
+        "writing_mode": "review",
+    })
+    assert review.status_code == 201
+    assert review.get_json()["processed_content"] == "word word"
+    assert review.get_json()["suggestions"]
+    assert client.get("/entries/mode-light", headers=auth(token)).get_json()["content"] == original
+
+
+def test_review_api_persists_and_enforces_one_way_owner_scoped_resolution():
+    model = FakeModelClient((ModelResponse('{"content":"Proposed text.","suggestions":["Fix punctuation."]}'),))
+    app, _ = build_app(model_client=model)
+    client = app.test_client()
+    owner_token = register_owner(client)
+    other_token = register_another_owner(client, "review_other")
+    created = client.post("/entries", headers=auth(owner_token), json={
+        "entry_id": "review-api", "kind": "diary", "content": "Original text.", "writing_mode": "review",
+    })
+    assert created.status_code == 201
+    body = created.get_json()
+    review_id = body["review_id"]
+    assert body["pending"] is True and body["processed_content"] == "Proposed text."
+    assert model.prompts
+    with app.app_context():
+        db.session.remove()
+    retrieved = client.get(f"/writing-reviews/{review_id}", headers=auth(owner_token))
+    assert retrieved.status_code == 200
+    assert retrieved.get_json()["status"] == "pending"
+    assert retrieved.get_json()["entry_id"] == "review-api"
+    assert client.get(f"/writing-reviews/{review_id}", headers=auth(other_token)).status_code == 404
+    assert client.post(f"/writing-reviews/{review_id}/accept", headers=auth(other_token), json={"owner_id": "owner"}).status_code == 404
+    assert client.post(f"/writing-reviews/{review_id}/reject", headers=auth(other_token)).status_code == 404
+
+    with app.app_context():
+        source_before = app.extensions["diary_service"].get_entry(
+            app.extensions["auth_service"].account_from_token(owner_token).owner_id, "review-api")
+    accepted = client.post(f"/writing-reviews/{review_id}/accept", headers=auth(owner_token), json={"content": "Attacker supplied"})
+    assert accepted.status_code == 200
+    accepted_body = accepted.get_json()
+    assert accepted_body["content"] == "Proposed text."
+    assert accepted_body["derived_version_id"]
+    versions = client.get("/entries/review-api/derived-versions", headers=auth(owner_token)).get_json()["versions"]
+    assert len(versions) == 1 and versions[0]["content"] == "Proposed text."
+    assert client.post(f"/writing-reviews/{review_id}/accept", headers=auth(owner_token)).status_code == 400
+    assert client.post(f"/writing-reviews/{review_id}/reject", headers=auth(owner_token)).status_code == 400
+    with app.app_context():
+        owner_id = app.extensions["auth_service"].account_from_token(owner_token).owner_id
+        source_after = app.extensions["diary_service"].get_entry(owner_id, "review-api")
+    assert source_after.entry.original_content == source_before.entry.original_content
+    assert source_after.chain_entry.digest == source_before.chain_entry.digest
+
+
+def test_review_rejection_and_stale_digest_and_provider_failure():
+    response = ModelResponse('{"content":"Proposal","suggestions":[]}')
+    app, _ = build_app(model_client=FakeModelClient((response, response)))
+    client = app.test_client()
+    token = register_owner(client)
+    for entry_id in ("rejected-review", "stale-review"):
+        created = client.post("/entries", headers=auth(token), json={
+            "entry_id": entry_id, "kind": "diary", "content": "Original", "writing_mode": "review",
+        })
+        assert created.status_code == 201
+        review_id = created.get_json()["review_id"]
+        if entry_id == "rejected-review":
+            assert client.post(f"/writing-reviews/{review_id}/reject", headers=auth(token)).status_code == 200
+            assert client.post(f"/writing-reviews/{review_id}/reject", headers=auth(token)).status_code == 400
+            assert client.post(f"/writing-reviews/{review_id}/accept", headers=auth(token)).status_code == 400
+        else:
+            with app.app_context():
+                owner_id = app.extensions["auth_service"].account_from_token(token).owner_id
+                db.session.execute(update(DiaryEntryRecord).where(
+                    DiaryEntryRecord.owner_id == owner_id,
+                    DiaryEntryRecord.entry_id == entry_id).values(digest="stale"))
+                db.session.commit()
+            assert client.post(f"/writing-reviews/{review_id}/accept", headers=auth(token)).status_code == 400
+
+    failing_app, _ = build_app(model_client=FakeModelClient(()))
+    failing_client = failing_app.test_client()
+    failing_token = register_owner(failing_client)
+    failure = failing_client.post("/entries", headers=auth(failing_token), json={
+        "entry_id": "provider-fails", "kind": "diary", "content": "Still saved", "writing_mode": "review",
+    })
+    assert failure.status_code == 503
+    assert failing_client.get("/entries/provider-fails", headers=auth(failing_token)).get_json()["content"] == "Still saved"
+
+
+def test_retry_writing_mode_processes_saved_entry_idempotently_and_is_owner_scoped():
+    app, _ = build_app(model_client=FakeModelClient((
+        ModelResponse('{"content":"Fixed once.","suggestions":[]}'),
+        ModelResponse('{"content":"Review proposal.","suggestions":["Check wording."]}'),
+    )))
+    client = app.test_client()
+    token = register_owner(client)
+    other = register_another_owner(client, "retry_other")
+    created = client.post("/entries", headers=auth(token), json={
+        "entry_id": "retry-entry", "kind": "diary", "content": "Original text.",
+        "writing_mode": "verbatim",
+    })
+    assert created.status_code == 201
+    original = client.get("/entries/retry-entry", headers=auth(token)).get_json()
+    fixed = client.post("/entries/retry-entry/writing-mode", headers=auth(token), json={"writing_mode": "light_fix"})
+    assert fixed.status_code == 200 and fixed.get_json()["derived_version_id"]
+    repeated = client.post("/entries/retry-entry/writing-mode", headers=auth(token), json={"writing_mode": "light_fix"})
+    assert repeated.get_json()["derived_version_id"] == fixed.get_json()["derived_version_id"]
+    assert len(client.get("/entries/retry-entry/derived-versions", headers=auth(token)).get_json()["versions"]) == 1
+    review = client.post("/entries/retry-entry/writing-mode", headers=auth(token), json={"writing_mode": "review"})
+    assert review.status_code == 200 and review.get_json()["pending"]
+    repeated_review = client.post("/entries/retry-entry/writing-mode", headers=auth(token), json={"writing_mode": "review"})
+    assert repeated_review.get_json()["review_id"] == review.get_json()["review_id"]
+    assert client.post("/entries/retry-entry/writing-mode", headers=auth(other), json={"writing_mode": "review"}).status_code == 404
+    assert client.post("/entries/missing/writing-mode", headers=auth(token), json={"writing_mode": "review"}).status_code == 404
+    assert client.post("/entries/retry-entry/writing-mode", headers=auth(token), json={"writing_mode": "verbatim"}).status_code == 400
+    current = client.get("/entries/retry-entry", headers=auth(token)).get_json()
+    assert current["content"] == original["content"]
+    with app.app_context():
+        owner_id = app.extensions["auth_service"].account_from_token(token).owner_id
+        assert app.extensions["diary_service"].get_entry(owner_id, "retry-entry").chain_entry.digest == original["digest"]
+
+
+def test_failed_writing_processing_can_retry_without_recreating_original():
+    app, _ = build_app(model_client=FakeModelClient((ModelResponse("not json"),
+        ModelResponse('{"content":"Recovered.","suggestions":[]}'))))
+    client = app.test_client()
+    token = register_owner(client)
+    failed = client.post("/entries", headers=auth(token), json={
+        "entry_id": "retry-after-failure", "kind": "diary", "content": "Never changed.",
+        "writing_mode": "light_fix",
+    })
+    assert failed.status_code == 503
+    detail = client.get("/entries/retry-after-failure", headers=auth(token)).get_json()
+    retry = client.post("/entries/retry-after-failure/writing-mode", headers=auth(token), json={"writing_mode": "light_fix"})
+    assert retry.status_code == 200 and retry.get_json()["processed_content"] == "Recovered."
+    assert client.get("/entries/retry-after-failure", headers=auth(token)).get_json()["content"] == detail["content"]
+
+
+def test_entry_mentions_are_existing_account_ids_hash_bound_and_do_not_create_relationships():
+    app, _ = build_app()
+    client = app.test_client()
+    owner_token = register_owner(client)
+    target_token = register_another_owner(client, "mentioned_account")
+    target = client.get("/auth/me", headers=auth(target_token)).get_json()
+    owner = client.get("/auth/me", headers=auth(owner_token)).get_json()
+    response = client.post("/entries", headers=auth(owner_token), json={
+        "entry_id": "mentioned-entry", "kind": "diary", "content": "A private note.",
+        "mentioned_account_ids": [target["account_id"]],
+    })
+    assert response.status_code == 201
+    assert response.get_json()["mentioned_account_ids"] == [target["account_id"]]
+    detail = client.get("/entries/mentioned-entry", headers=auth(owner_token))
+    assert detail.status_code == 200
+    assert detail.get_json()["mentioned_account_ids"] == [target["account_id"]]
+    with app.app_context():
+        record = app.extensions["diary_service"].get_entry(owner["account_id"], "mentioned-entry")
+    assert record.mentioned_account_ids == (target["account_id"],)
+    assert ("mentioned_account_id", target["account_id"]) in record.chain_entry.entry.metadata
+    with app.app_context():
+        assert app.extensions["auth_service"]._repository.list_relationships_for_owner(owner["account_id"]) == ()
+    denied = client.post("/ask", headers=auth(target_token), json={
+        "owner_id": owner["account_id"], "question": "What does the note say?",
+    })
+    assert denied.status_code == 403
+    for invalid in (["unknown-account"], [target["account_id"], target["account_id"]], [owner["account_id"]]):
+        rejected = client.post("/entries", headers=auth(owner_token), json={
+            "entry_id": "invalid-mention", "kind": "diary", "content": "A private note.",
+            "mentioned_account_ids": invalid,
+        })
+        assert rejected.status_code == 400
+
+
+def test_owner_entry_detail_returns_original_content_and_supported_letter_metadata():
+    app, _ = build_app()
+    client = app.test_client()
+    token = register_owner(client)
+    register_verified_recipient(client, token, "maria", "maria_for_detail")
+    diary_content = "My exact original diary text, with punctuation! #family"
+    client.post("/entries", headers=auth(token), json={
+        "entry_id": "original-diary", "kind": "diary", "content": diary_content,
+        "title": "A real diary title",
+    })
+    client.post("/entries", headers=auth(token), json={
+        "entry_id": "original-letter", "kind": "letter", "content": "Original letter words.",
+        "title": "Letter title", "recipient_id": "maria", "scheduled_release_date": "2040-05-01", "confirmed": True,
+    })
+
+    listing = client.get("/entries", headers=auth(token)).get_json()["entries"]
+    assert all("content" not in item for item in listing)
+    assert next(item for item in listing if item["entry_id"] == "original-diary")["title"] == "A real diary title"
+    diary = client.get("/entries/original-diary", headers=auth(token))
+    assert diary.status_code == 200
+    assert diary.get_json()["content"] == diary_content
+    assert diary.get_json()["title"] == "A real diary title"
+    assert diary.get_json()["topics"] == ["family"]
+    letter = client.get("/entries/original-letter", headers=auth(token))
+    assert letter.status_code == 200
+    assert letter.get_json()["content"] == "Original letter words."
+    assert letter.get_json()["title"] == "Letter title"
+    assert letter.get_json()["recipient"] == "maria"
+    assert letter.get_json()["recipient_id"] == "maria"
+    assert letter.get_json()["release_date"] == "2040-05-01"
+    assert letter.get_json()["scheduled_release_date"] == "2040-05-01"
+    assert letter.get_json()["letter_status"] == "private"
+
+
+def test_owner_entry_detail_requires_auth_and_hides_missing_or_other_owner_entries():
+    app, _ = build_app()
+    client = app.test_client()
+    first_owner = register_owner(client)
+    client.post("/entries", headers=auth(first_owner), json={
+        "entry_id": "private-entry", "kind": "diary", "content": "Secret original text.",
+    })
+    second_owner = register_another_owner(client, "other_owner")
+
+    assert client.get("/entries/private-entry").status_code == 401
+    assert client.get("/entries/private-entry", headers=auth(second_owner)).status_code == 404
+    assert client.get("/entries/does-not-exist", headers=auth(first_owner)).status_code == 404
+
+    code = client.post("/invitations", headers=auth(first_owner), json={
+        "person_id": "maria", "expires_at": "2040-05-01T00:00:00+00:00",
+    }).get_json()["invitation_code"]
+    client.post("/auth/register-beneficiary", json={
+        "invitation_code": code, "username": "maria", "email": "maria@example.com",
+        "password": "beneficiary-password-123",
+    })
+    beneficiary = client.post("/auth/login", json={
+        "username": "maria", "password": "beneficiary-password-123",
+    }).get_json()["access_token"]
+    assert client.get("/entries/private-entry", headers=auth(beneficiary)).status_code == 403
+
+
 def test_letter_disclaimer_is_single_definition_and_omitted_for_diary_entries():
     app, _ = build_app()
     client = app.test_client()
     token = register_owner(client)
+    register_verified_recipient(client, token, "maria", "maria_for_disclaimer")
 
     diary = client.post(
         "/entries",
@@ -119,8 +543,9 @@ def test_letter_disclaimer_is_single_definition_and_omitted_for_diary_entries():
             "kind": "letter",
             "content": "A fictional letter.",
             "title": "A fictional letter title",
-            "recipient": "maria",
-            "release_date": "2040-05-01",
+            "recipient_id": "maria",
+            "scheduled_release_date": "2040-05-01",
+            "confirmed": True,
         },
     )
     listed = client.get("/entries", headers=auth(token)).get_json()["entries"]
@@ -190,9 +615,10 @@ def test_policy_syntax_error_is_located_and_rejected():
 
     assert response.status_code == 400
     assert {"line", "column", "message", "code"} <= response.get_json().keys()
-    assert app.extensions["api_state"].active_policy(
-        app.extensions["auth_service"].account_from_token(token).owner_id
-    ) is None
+    with app.app_context():
+        assert app.extensions["api_state"].active_policy(
+            app.extensions["auth_service"].account_from_token(token).owner_id
+        ) is None
 
 
 def test_maria_http_scenario_release_boundary_and_nora_neutral(swipl_executable):
@@ -220,6 +646,7 @@ def test_maria_http_scenario_release_boundary_and_nora_neutral(swipl_executable)
     )
     client = app.test_client()
     owner_token = register_owner(client)
+    register_verified_recipient(client, owner_token, "maria", "adam_jr")
     client.post(
         "/entries",
         headers=auth(owner_token),
@@ -237,8 +664,9 @@ def test_maria_http_scenario_release_boundary_and_nora_neutral(swipl_executable)
             "kind": "letter",
             "content": "A message for Maria.",
             "title": "To my daughter",
-            "recipient": "maria",
-            "release_date": "2040-05-01",
+            "recipient_id": "maria",
+            "scheduled_release_date": "2040-05-01",
+            "confirmed": True,
         },
     )
     policy = (
@@ -249,23 +677,6 @@ def test_maria_http_scenario_release_boundary_and_nora_neutral(swipl_executable)
     assert client.put(
         "/policy", headers=auth(owner_token), json={"source": policy}
     ).status_code == 201
-    code = client.post(
-        "/invitations",
-        headers=auth(owner_token),
-        json={
-            "person_id": "maria",
-            "expires_at": "2040-05-02T00:00:00+00:00",
-        },
-    ).get_json()["invitation_code"]
-    client.post(
-        "/auth/register-beneficiary",
-        json={
-            "invitation_code": code,
-            "username": "adam_jr",
-            "email": "adam@example.com",
-            "password": "beneficiary-password-123",
-        },
-    )
     nora_code = client.post(
         "/invitations",
         headers=auth(owner_token),

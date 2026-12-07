@@ -51,7 +51,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
         body: { username, password },
       })
       setAccessToken(response.access_token)
-      setAccount(null)
+      const claims = readSessionClaims(response.access_token)
+      setAccount(claims ? { account_id: claims.sub, username: username.trim().toLowerCase(), email: '', owner_id: claims.owner_id, person_id: username.trim().toLowerCase(), role: claims.role } : null)
       setUsername(username.trim())
       setAccountRole(readSessionRole(response.access_token))
     } finally {
@@ -151,12 +152,19 @@ export function AuthProvider({ children }: PropsWithChildren) {
 }
 
 function readSessionRole(token: string): ApiAccount['role'] | null {
+  const claims = readSessionClaims(token)
+  return claims?.role ?? null
+}
+
+function readSessionClaims(token: string): { sub: string; owner_id: string; role: ApiAccount['role'] } | null {
   try {
     const encodedClaims = token.split('.')[1]
     if (!encodedClaims) return null
     const base64 = encodedClaims.replace(/-/g, '+').replace(/_/g, '/')
     const claims = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')))
-    return claims.role === 'owner' || claims.role === 'beneficiary' ? claims.role : null
+    return typeof claims.sub === 'string' && typeof claims.owner_id === 'string' && (claims.role === 'owner' || claims.role === 'beneficiary')
+      ? { sub: claims.sub, owner_id: claims.owner_id, role: claims.role }
+      : null
   } catch {
     return null
   }

@@ -1113,9 +1113,9 @@ def test_different_names_tags_owner_and_letter_title_keep_access_behavior(
     before = answer(
         "Show me A personal note for Leo",
         FakeModelClient(()),
-        today=date(2041, 3, 14),
+        today=date(2040, 4, 30),
     )
-    assert before.text == "That letter will be available on 2041-03-15."
+    assert before.text == "That letter will be available on 2040-05-01."
     assert before.citations == ()
 
     after = answer(
@@ -1137,6 +1137,7 @@ def test_different_names_tags_owner_and_letter_title_keep_access_behavior(
                 ),
             )
         ),
+        today=date(2040, 5, 1),
     )
     assert after.text == "Dear Leo, remember the bright lantern."
     assert tuple(item.entry_id for item in after.citations) == ("c_letter",)

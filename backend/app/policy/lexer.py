@@ -40,6 +40,13 @@ class Token:
 _KEYWORDS = frozenset(
     {
         "protocol",
+        "allow",
+        "deny",
+        "full_access",
+        "for",
+        "tag",
+        "custodian",
+        "after",
         "may",
         "see",
         "existence",

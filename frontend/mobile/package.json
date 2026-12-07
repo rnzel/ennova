@@ -6,6 +6,7 @@
     "node": ">=20.19.0"
   },
   "dependencies": {
+    "@react-navigation/bottom-tabs": "^7.22.0",
     "expo": "~58.0.26",
     "expo-constants": "~58.0.16",
     "expo-font": "~58.0.12",

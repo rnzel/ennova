@@ -53,7 +53,7 @@ The app does not log passwords, tokens, or diary content.
 - `components/` - Shared mobile UI components
 - `constants/theme.ts` - App colors and spacing
 - `context/AppDataProvider.tsx` - In-memory preview state
-- `data/mockData.ts` - Fictional preview entries and beneficiaries
+- `data/mockData.ts` - Fictional preview entries
 
 The current frontend combines API-backed owner login, entry, and policy surfaces
 with in-memory preview data for unfinished features. Tokens and preview state

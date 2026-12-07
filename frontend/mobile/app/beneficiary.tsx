@@ -1,123 +1,66 @@
 // Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
-// Paradigm: Functional (read-only preview UI)
+// Paradigm: Functional (beneficiary assistant entry point)
 
 import { Link } from 'expo-router'
-import { StyleSheet, Text, View } from 'react-native'
+import { Pressable, StyleSheet, Text } from 'react-native'
 import { AppScreen } from '@/components/AppScreen'
-import { Brand } from '@/components/Brand'
-import { Panel } from '@/components/Panel'
+import { PageTitle } from '@/components/PageTitle'
 import { PreviewNotice } from '@/components/PreviewNotice'
-import { VisibilityBadge } from '@/components/VisibilityBadge'
-import { useAppData } from '@/context/AppDataProvider'
-import { colors, minimumTouchTarget, spacing } from '@/constants/theme'
+import { colors, spacing } from '@/constants/theme'
 
 export default function BeneficiaryScreen() {
-  const { entries } = useAppData()
-  const sharedEntries = entries.filter((entry) => entry.visibility === 'Shared')
-
   return (
     <AppScreen>
-      <View style={styles.header}>
-        <Brand />
-        <Link
-          href="/login"
-          accessibilityRole="link"
-          accessibilityLabel="Exit beneficiary preview"
-          style={styles.exit}
-        >
-          Exit preview
-        </Link>
-      </View>
-      <Text style={styles.eyebrow}>BENEFICIARY PREVIEW</Text>
-      <Text style={styles.title}>A window into a shared story.</Text>
-      <Text style={styles.description}>
-        This read-only screen shows sample entries labelled Shared.
-      </Text>
+      <PageTitle
+        eyebrow="BENEFICIARY ACCESS"
+        title="Explore permitted memories."
+        description="The owner’s Legacy Policy controls what information can be used in answers."
+      />
       <PreviewNotice>
-        Demo only: this screen does not grant or verify access. The backend must authorize each request.
+        The assistant uses information authorized by the backend policy checks. This screen does not grant access by itself.
       </PreviewNotice>
-      {sharedEntries.map((entry) => (
-        <Panel key={entry.id}>
-          <View style={styles.entryMeta}>
-            <VisibilityBadge visibility="Shared" />
-            <Text style={styles.date}>{entry.date}</Text>
-          </View>
-          <Text style={styles.entryTitle}>{entry.title}</Text>
-          <Text style={styles.entrySummary}>{entry.summary}</Text>
-        </Panel>
-      ))}
-      {sharedEntries.length === 0 && (
-        <Panel><Text style={styles.entrySummary}>No shared sample entries are available.</Text></Panel>
-      )}
-      <Link
-        href="/login"
-        accessibilityRole="link"
-        accessibilityLabel="Return to sign in"
-        style={styles.back}
-      >
-        Return to sign in
+      <Link href="/assistant" asChild>
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel="Open beneficiary assistant"
+          style={styles.button}
+        >
+          <Text style={styles.buttonText}>Open assistant</Text>
+        </Pressable>
+      </Link>
+      <Link href="/(tabs)" asChild>
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel="Return to home"
+          style={styles.back}
+        >
+          <Text style={styles.backText}>Return to home</Text>
+        </Pressable>
       </Link>
     </AppScreen>
   )
 }
 
 const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
+  button: {
+    minHeight: 46,
     alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  exit: {
-    minHeight: minimumTouchTarget,
     justifyContent: 'center',
-    color: colors.teal,
-    fontSize: 12,
-    fontWeight: '700',
+    borderRadius: 12,
+    backgroundColor: colors.navy,
   },
-  eyebrow: {
-    marginTop: spacing.lg,
-    color: colors.teal,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.2,
-  },
-  title: {
-    color: colors.navy,
-    fontSize: 30,
-    fontWeight: '700',
-    letterSpacing: -0.5,
-    lineHeight: 36,
-  },
-  description: {
-    color: colors.muted,
+  buttonText: {
+    color: colors.surface,
     fontSize: 13,
-    lineHeight: 20,
-  },
-  entryMeta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  date: {
-    color: colors.muted,
-    fontSize: 10,
-  },
-  entryTitle: {
-    marginTop: 6,
-    color: colors.navy,
-    fontSize: 16,
     fontWeight: '700',
-  },
-  entrySummary: {
-    color: colors.muted,
-    fontSize: 12,
-    lineHeight: 19,
   },
   back: {
     alignSelf: 'center',
-    minHeight: minimumTouchTarget,
+    minHeight: 44,
     justifyContent: 'center',
     marginVertical: spacing.sm,
+  },
+  backText: {
     color: colors.teal,
     fontSize: 12,
     fontWeight: '700',

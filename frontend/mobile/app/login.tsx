@@ -1,33 +1,103 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { router } from 'expo-router'
 import { SymbolView } from 'expo-symbols'
 import {
   KeyboardAvoidingView,
-  Platform,
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  type TextInputInstance,
   View,
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { colors, minimumTouchTarget, spacing } from '@/constants/theme'
 import { useAuth } from '@/context/AuthProvider'
 import { ApiError } from '@/services/api'
+import { apiRequest } from '@/services/api'
+import { USERNAME_MAX_LENGTH, validateUsername } from '@/services/usernameValidation'
+
+const PASSWORD_MIN_LENGTH = 10
+const PASSWORD_MAX_LENGTH = 128
 
 export default function LoginScreen() {
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [passwordVisible, setPasswordVisible] = useState(false)
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [error, setError] = useState('')
+  const [usernameConflict, setUsernameConflict] = useState(false)
+  const [availability, setAvailability] = useState<'idle' | 'checking' | 'available' | 'taken' | 'error'>('idle')
+  const checkedUsernames = useRef(new Set<string>())
+  const emailInput = useRef<TextInputInstance>(null)
+  const passwordInput = useRef<TextInputInstance>(null)
+  const confirmPasswordInput = useRef<TextInputInstance>(null)
+  const [rateLimitedUntil, setRateLimitedUntil] = useState<number | null>(null)
+  const [rateLimitRemaining, setRateLimitRemaining] = useState(0)
+  const [rateLimitNotice, setRateLimitNotice] = useState(false)
   const { login, registerOwner, isLoading } = useAuth()
+  const usernameValidation = validateUsername(username)
+  const normalizedPassword = password.normalize('NFKC')
+  const passwordLength = Array.from(normalizedPassword).length
+  const passwordValid = passwordLength >= PASSWORD_MIN_LENGTH && passwordLength <= PASSWORD_MAX_LENGTH
+  const passwordMismatch = Boolean(confirmPassword) && normalizedPassword !== confirmPassword.normalize('NFKC')
+  useEffect(() => {
+    if (mode !== 'register' || !username || !usernameValidation.valid) {
+      setAvailability('idle')
+      return
+    }
+    const normalized = usernameValidation.normalized
+    if (checkedUsernames.current.has(normalized)) return
+    let active = true
+    const timer = setTimeout(async () => {
+      setAvailability('checking')
+      try {
+        const result = await apiRequest<{ available: boolean }>(`/auth/username-availability?username=${encodeURIComponent(normalized)}`)
+        if (active) {
+          checkedUsernames.current.add(normalized)
+          setAvailability(result.available ? 'available' : 'taken')
+          setUsernameConflict(!result.available)
+        }
+      } catch {
+        if (active) setAvailability('error')
+      }
+    }, 600)
+    return () => { active = false; clearTimeout(timer) }
+  }, [mode, username, usernameValidation.normalized, usernameValidation.valid])
+  useEffect(() => {
+    if (rateLimitedUntil === null) return
+    const update = () => {
+      const remaining = Math.max(0, Math.ceil((rateLimitedUntil - Date.now()) / 1000))
+      setRateLimitRemaining(remaining)
+      if (remaining === 0) {
+        setRateLimitedUntil(null)
+        setRateLimitNotice(false)
+      }
+    }
+    update()
+    const timer = setInterval(update, 1000)
+    return () => clearInterval(timer)
+  }, [rateLimitedUntil])
+
+  const formatWait = (seconds: number) => {
+    if (seconds < 60) return `${seconds} second${seconds === 1 ? '' : 's'}`
+    const minutes = Math.ceil(seconds / 60)
+    return `${minutes} minute${minutes === 1 ? '' : 's'}`
+  }
 
   const submit = async () => {
     setError('')
-    if (!username.trim() || !password || (mode === 'register' && !email.trim())) {
+    if (!username.trim()) {
+      if (mode === 'register') setError('Please enter a username.')
+      else setError('Enter your username and password to continue.')
+      return
+    }
+    if (!password || (mode === 'register' && (!email.trim() || !confirmPassword))) {
       setError(mode === 'register'
         ? 'Enter your username, email address, and password to continue.'
         : 'Enter your username and password to continue.')
@@ -37,16 +107,44 @@ export default function LoginScreen() {
       setError('Enter a valid email address.')
       return
     }
+    if (mode === 'register' && !usernameValidation.valid) return
+    if (mode === 'register' && availability === 'taken') return
+    if (mode === 'register' && !passwordValid) {
+      setError(`Your password must be between ${PASSWORD_MIN_LENGTH} and ${PASSWORD_MAX_LENGTH} characters long.`)
+      return
+    }
+    if (mode === 'register' && passwordMismatch) {
+      setError('Your passwords do not match.')
+      return
+    }
 
     try {
       if (mode === 'register') {
-        await registerOwner(username.trim(), email.trim(), password)
+        await registerOwner(username, email.trim(), password)
       } else {
         await login(username.trim(), password)
       }
       router.replace('/(tabs)')
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : 'The request could not be completed.')
+      if (mode === 'register' && caught instanceof ApiError && caught.code === 'username_conflict') {
+        setUsernameConflict(true)
+        setError('')
+        return
+      }
+      if (caught instanceof ApiError && caught.status === 429) {
+        setRateLimitNotice(true)
+        const retrySeconds = caught.retryAfterSeconds
+        if (retrySeconds !== undefined && retrySeconds > 0) {
+          setRateLimitedUntil(Date.now() + retrySeconds * 1000)
+          setRateLimitRemaining(retrySeconds)
+        } else {
+          setRateLimitedUntil(null)
+          setRateLimitRemaining(0)
+        }
+        setError('')
+      } else {
+        setError(caught instanceof ApiError ? caught.message : 'The request could not be completed.')
+      }
     }
   }
 
@@ -54,10 +152,11 @@ export default function LoginScreen() {
     <SafeAreaView style={styles.safeArea}>
       <KeyboardAvoidingView
         style={styles.keyboard}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
       >
         <ScrollView
           contentContainerStyle={styles.formScroll}
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
@@ -73,92 +172,135 @@ export default function LoginScreen() {
               </Text>
 
               <View style={styles.fields}>
-                {mode === 'register' ? (
-                  <>
-                    <Text style={styles.label}>Email address</Text>
-                    <View style={styles.inputWrap}>
-                      <SymbolView
-                        name={{ ios: 'envelope', android: 'mail', web: 'mail' }}
-                        tintColor={colors.muted}
-                        size={19}
-                      />
-                      <TextInput
-                        accessibilityLabel="Email address"
-                        autoCapitalize="none"
-                        autoComplete="email"
-                        autoCorrect={false}
-                        keyboardType="email-address"
-                        onChangeText={setEmail}
-                        placeholder="Enter your email address"
-                        placeholderTextColor="#8793A4"
-                        style={styles.input}
-                        textContentType="emailAddress"
-                        value={email}
-                      />
-                    </View>
-                  </>
-                ) : null}
                 <Text style={styles.label}>Username</Text>
                 <View style={styles.inputWrap}>
                   <SymbolView
                     name={{ ios: 'person', android: 'person', web: 'person' }}
                     tintColor={colors.muted}
-                    size={19}
-                  />
+                    size={19} style={{ alignItems: 'center', justifyContent: 'center' }} />
+
                   <TextInput
                     accessibilityLabel="Username"
                     autoCapitalize="none"
                     autoComplete="username"
                     autoCorrect={false}
-                    onChangeText={setUsername}
+                    maxLength={USERNAME_MAX_LENGTH}
+                    onChangeText={(value) => {
+                      setUsername(value)
+                      setAvailability('idle')
+                      if (mode === 'register') {
+                        setError('')
+                        setUsernameConflict(false)
+                      }
+                    }}
                     placeholder="Enter your username"
                     placeholderTextColor="#8793A4"
                     returnKeyType="next"
+                    onSubmitEditing={() => mode === 'register' ? emailInput.current?.focus() : passwordInput.current?.focus()}
                     style={styles.input}
                     textContentType="username"
                     value={username}
                   />
                 </View>
+                {mode === 'register' ? (
+                  <View style={styles.usernameHelp}>
+                    <Text style={styles.usernameRequirements}>
+                      Use 3–64 characters, including letters, numbers, dots, underscores, or hyphens.
+                    </Text>
+                    <View style={styles.usernameStatusRow}>
+                      {availability === 'checking' ? <ActivityIndicator accessibilityLabel="Checking username availability" size="small" color={colors.teal} /> : null}
+                      <Text
+                        accessibilityLiveRegion="polite"
+                        style={!usernameConflict && usernameValidation.valid ? styles.usernameValid : styles.usernameFeedback}
+                      >
+                        {usernameConflict || availability === 'taken'
+                          ? 'Username already exists. Try another one.'
+                          : availability === 'checking'
+                            ? 'Checking username availability...'
+                            : availability === 'available'
+                              ? 'Username is available!'
+                              : availability === 'error'
+                                ? "Couldn't check username right now. Please try again."
+                                : username ? usernameValidation.message : ''}
+                      </Text>
+                      <Text style={styles.usernameCounter}>
+                        {usernameValidation.length}/{USERNAME_MAX_LENGTH}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+                {mode === 'register' ? <>
+                  <Text style={styles.label}>Email address</Text>
+                  <View style={styles.inputWrap}>
+                    <SymbolView name={{ ios: 'envelope', android: 'mail', web: 'mail' }} tintColor={colors.muted} size={19} style={{ alignItems: 'center', justifyContent: 'center' }} />
+                    <TextInput ref={emailInput} accessibilityLabel="Email address" autoCapitalize="none" autoComplete="email" autoCorrect={false} keyboardType="email-address" onChangeText={setEmail} onSubmitEditing={() => passwordInput.current?.focus()} placeholder="Enter your email address" placeholderTextColor="#8793A4" returnKeyType="next" style={styles.input} textContentType="emailAddress" value={email} />
+                  </View>
+                </> : null}
 
                 <Text style={styles.label}>Password</Text>
                 <View style={styles.inputWrap}>
                   <SymbolView
                     name={{ ios: 'lock', android: 'lock', web: 'lock' }}
                     tintColor={colors.muted}
-                    size={19}
-                  />
+                    size={19} style={{ alignItems: 'center', justifyContent: 'center' }} />
+
                   <TextInput
                     accessibilityLabel="Password"
+                    ref={passwordInput}
                     autoComplete="current-password"
                     onChangeText={setPassword}
-                    onSubmitEditing={submit}
                     placeholder="Enter your password"
                     placeholderTextColor="#8793A4"
-                    returnKeyType="go"
-                    secureTextEntry={!passwordVisible}
+                    returnKeyType={mode === 'register' ? 'next' : 'go'}
+                    onSubmitEditing={() => mode === 'register' ? confirmPasswordInput.current?.focus() : submit()}
+                    secureTextEntry={!showPassword}
                     style={styles.input}
                     textContentType="password"
                     value={password}
                   />
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={passwordVisible ? 'Hide password' : 'Show password'}
-                    accessibilityState={{ selected: passwordVisible }}
+                    accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                    accessibilityState={{ selected: showPassword }}
                     hitSlop={8}
-                    onPress={() => setPasswordVisible((visible) => !visible)}
+                    onPress={() => setShowPassword((visible) => !visible)}
                     style={styles.visibilityToggle}
                   >
                     <SymbolView
                       name={{
-                        ios: passwordVisible ? 'eye.slash' : 'eye',
-                        android: passwordVisible ? 'visibility_off' : 'visibility',
-                        web: passwordVisible ? 'visibility_off' : 'visibility',
+                        ios: showPassword ? 'eye.slash' : 'eye',
+                        android: showPassword ? 'visibility_off' : 'visibility',
+                        web: showPassword ? 'visibility_off' : 'visibility',
                       }}
                       tintColor={colors.muted}
-                      size={20}
-                    />
+                      size={20} style={{ alignItems: 'center', justifyContent: 'center' }} />
+
                   </Pressable>
                 </View>
+                {mode === 'register' ? <>
+                  <Text style={styles.passwordRequirements}>
+                    Your password must be between {PASSWORD_MIN_LENGTH} and {PASSWORD_MAX_LENGTH} characters long.
+                  </Text>
+                  {password ? <Text accessibilityLiveRegion="polite" style={passwordValid ? styles.passwordValid : styles.passwordFeedback}>
+                    {passwordValid ? 'Password meets the requirements.' : `Password must be ${PASSWORD_MIN_LENGTH}–${PASSWORD_MAX_LENGTH} characters long.`}
+                  </Text> : null}
+                  <Text style={styles.label}>Confirm Password</Text>
+                  <View style={styles.inputWrap}>
+                    <SymbolView name={{ ios: 'lock', android: 'lock', web: 'lock' }} tintColor={colors.muted} size={19} style={{ alignItems: 'center', justifyContent: 'center' }} />
+                    <TextInput ref={confirmPasswordInput} accessibilityLabel="Confirm Password" autoComplete="new-password" onChangeText={setConfirmPassword} onSubmitEditing={submit} placeholder="Re-enter your password" placeholderTextColor="#8793A4" returnKeyType="go" secureTextEntry={!showConfirmPassword} style={styles.input} textContentType="newPassword" value={confirmPassword} />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      accessibilityState={{ selected: showConfirmPassword }}
+                      hitSlop={8}
+                      onPress={() => setShowConfirmPassword((visible) => !visible)}
+                      style={styles.visibilityToggle}
+                    >
+                      <SymbolView name={{ ios: showConfirmPassword ? 'eye.slash' : 'eye', android: showConfirmPassword ? 'visibility_off' : 'visibility', web: showConfirmPassword ? 'visibility_off' : 'visibility' }} tintColor={colors.muted} size={20} style={{ alignItems: 'center', justifyContent: 'center' }} />
+                    </Pressable>
+                  </View>
+                  {passwordMismatch ? <Text accessibilityLiveRegion="polite" style={styles.passwordFeedback}>Your passwords do not match.</Text> : null}
+                </> : null}
               </View>
 
               {error ? (
@@ -167,13 +309,25 @@ export default function LoginScreen() {
                 </View>
               ) : null}
 
+              {rateLimitNotice ? (
+                <View accessibilityRole="alert" style={styles.errorNotice}>
+                  <Text style={styles.rateLimitTitle}>{mode === 'login' ? 'Too Many Attempts' : 'Too Many Requests'}</Text>
+                  <Text style={styles.errorText}>{mode === 'login'
+                    ? 'For your security, we’ve temporarily limited login attempts.'
+                    : 'Registration requests are temporarily limited.'}{' '}
+                    {rateLimitedUntil !== null && rateLimitRemaining > 0
+                      ? `Please try again in ${formatWait(rateLimitRemaining)}.`
+                      : 'Please wait before trying again.'}</Text>
+                </View>
+              ) : null}
+
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={isLoading
                   ? (mode === 'register' ? 'Creating account' : 'Signing in')
                   : (mode === 'register' ? 'Create account now' : 'Sign in')}
-                accessibilityState={{ disabled: isLoading, busy: isLoading }}
-                disabled={isLoading}
+                accessibilityState={{ disabled: isLoading || rateLimitRemaining > 0, busy: isLoading }}
+                disabled={isLoading || rateLimitRemaining > 0}
                 onPress={submit}
                 style={({ pressed }) => [styles.submit, pressed && !isLoading && styles.pressed]}
               >
@@ -264,11 +418,6 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: 15,
     backgroundColor: colors.surface,
-    shadowColor: colors.navy,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.035,
-    shadowRadius: 8,
-    elevation: 1,
   },
   input: {
     flex: 1,
@@ -277,6 +426,57 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     color: colors.navy,
     fontSize: 14,
+  },
+  usernameHelp: {
+    gap: 6,
+    marginTop: -3,
+  },
+  usernameRequirements: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  usernameStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  usernameFeedback: {
+    flex: 1,
+    color: colors.danger,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  usernameValid: {
+    flex: 1,
+    color: colors.successInk,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  usernameCounter: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    fontVariant: ['tabular-nums'],
+  },
+  passwordRequirements: {
+    marginTop: -5,
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  passwordFeedback: {
+    marginTop: -5,
+    color: colors.danger,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  passwordValid: {
+    marginTop: -5,
+    color: colors.successInk,
+    fontSize: 12,
+    lineHeight: 17,
   },
   visibilityToggle: {
     width: minimumTouchTarget,
@@ -297,6 +497,12 @@ const styles = StyleSheet.create({
     color: '#8A3434',
     fontSize: 13,
     lineHeight: 18,
+  },
+  rateLimitTitle: {
+    marginBottom: 4,
+    color: colors.navy,
+    fontSize: 14,
+    fontWeight: '700',
   },
   submit: {
     minHeight: 56,

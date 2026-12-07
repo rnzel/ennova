@@ -94,10 +94,21 @@ describe('apiRequest', () => {
       })
   })
 
+  it('preserves the backend email-conflict category without exposing account details', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ code: 'conflict', message: 'That email address is already in use.' }),
+    })
+    await expect(apiRequest('/auth/register-owner', { method: 'POST', body: {} }))
+      .rejects.toMatchObject({ status: 409, code: 'email_conflict', message: 'That email address is already in use.' })
+  })
+
   it('maps rate limits to a safe retry message', async () => {
     fetchMock.mockResolvedValue({
       ok: false,
       status: 429,
+      headers: { get: (name: string) => name === 'Retry-After' ? '120' : null },
       text: async () => JSON.stringify({
         code: 'rate_limited',
         message: 'Private backend rate-limit detail',
@@ -109,6 +120,7 @@ describe('apiRequest', () => {
         status: 429,
         code: 'rate_limited',
         message: 'Too many attempts. Please try again later.',
+        retryAfterSeconds: 120,
       })
   })
 

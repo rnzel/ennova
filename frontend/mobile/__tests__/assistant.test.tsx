@@ -8,6 +8,7 @@ import { AuthProvider, useAuth } from '@/context/AuthProvider'
 let authContext: ReturnType<typeof useAuth> | null = null
 let askResponses: Array<{ ok: boolean; status: number; payload: unknown }> = []
 let requests: Array<{ path: string; method: string; body?: string }> = []
+let linkedOwners: Array<{ owner_id: string; owner_username: string; person_id: string; relationship: string }> = []
 
 jest.setTimeout(15_000)
 
@@ -22,6 +23,7 @@ describe('AssistantScreen', () => {
     authContext = null
     askResponses = []
     requests = []
+    linkedOwners = []
     globalThis.fetch = jest.fn().mockImplementation(async (url: string, options?: RequestInit) => {
       const path = new URL(url).pathname
       const method = options?.method ?? 'GET'
@@ -33,10 +35,14 @@ describe('AssistantScreen', () => {
           ok: true,
           status: 200,
           text: async () => JSON.stringify({
-            access_token: 'header.eyJyb2xlIjoib3duZXIifQ.signature',
+            access_token: `header.${btoa(JSON.stringify({ role: 'owner', sub: 'owner-id', owner_id: 'owner-id' }))}.signature`,
             token_type: 'Bearer',
           }),
         } as Response
+      }
+
+      if (path === '/beneficiary/relationships') {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ results: linkedOwners }) } as Response
       }
 
       const response = askResponses.shift()
@@ -100,6 +106,19 @@ describe('AssistantScreen', () => {
       method: 'POST',
       body: JSON.stringify({ question: 'Which fictional entry?' }),
     })
+  })
+
+  it('routes a linked owner diary question through beneficiary policy checks', async () => {
+    linkedOwners = [{ owner_id: 'other-owner', owner_username: 'trusted_owner', person_id: 'person_123', relationship: 'daughter' }]
+    askResponses.push({ ok: true, status: 200, payload: { answer: 'Policy checked response.', citations: [] } })
+    const view = await render(<AuthProvider><><AuthCapture /><AssistantScreen /></></AuthProvider>)
+    await act(async () => { if (!authContext) throw new Error('Auth context was not captured'); await authContext.login('fictional-owner', 'fictional-password') })
+    await waitFor(() => expect(view.getByText(/trusted_owner.*daughter/)).toBeTruthy())
+    await fireEvent.press(view.getByText(/trusted_owner.*daughter/))
+    await fireEvent.changeText(view.getByLabelText('Ask about permitted records'), 'A linked diary question?')
+    await fireEvent.press(view.getByRole('button', { name: 'Send question' }))
+    await waitFor(() => expect(view.getByText('Policy checked response.')).toBeTruthy())
+    expect(requests.find((request) => request.path === '/ask')).toMatchObject({ method: 'POST', body: JSON.stringify({ question: 'A linked diary question?', owner_id: 'other-owner' }) })
   })
 
   it('retries a failed question without changing its submitted text', async () => {

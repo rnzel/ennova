@@ -1,6 +1,7 @@
 # ENNOVA (Alaala) – Team members: [Full name] – Front End; [Full name] – Back End; [Full name] – Q/A; [Full name] – UI/UX Designer; [Full name] – Documentator
 # Paradigm: Policy language design
 from .ast_nodes import (
+    AllEntriesSelector,
     DefaultWritingMode,
     MayNotRead,
     MayNotSeeExistence,
@@ -35,6 +36,7 @@ __all__ = [
     "AccessLevel",
     "AccessRequest",
     "AppFacts",
+    "AllEntriesSelector",
     "DefaultWritingMode",
     "EntryFact",
     "LetterStatus",

@@ -13,3 +13,12 @@ chroma_db/
 *.log
 .pytest_cache/
 certs/
+
+# Pytest temporary directories
+backend/.pytest-run-*/
+backend/.pytest-temp-*/
+
+backend/.pytest-*/
+.pytest_cache/
+__pycache__/
+*.pyc

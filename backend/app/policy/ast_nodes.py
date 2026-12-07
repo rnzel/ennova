@@ -38,6 +38,13 @@ class TaggedSelector(Selector):
 
 
 @dataclass(frozen=True, slots=True)
+class AllEntriesSelector(Selector):
+    """Select every diary or letter entry owned by the policy owner."""
+
+    pass
+
+
+@dataclass(frozen=True, slots=True)
 class MaySeeExistence(ProtocolStatement):
     """Grant existence-level access to a selector."""
 

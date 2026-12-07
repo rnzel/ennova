@@ -169,9 +169,55 @@ class AuthService:
                 owner_id,
                 normalized_person_id,
                 expires_at,
-            )
+            ), now=now
         )
         return code
+
+    def search_accounts(self, requester: UserAccount, query: str) -> tuple[UserAccount, ...]:
+        """Search accounts with a bounded, normalized partial username query."""
+        if requester.role is not AccountRole.OWNER:
+            raise AuthenticationError({"reason": "owner_not_found"})
+        if not isinstance(query, str):
+            raise ValueError("query is invalid")
+        normalized = unicodedata.normalize("NFKC", query).strip().lower()
+        if not 2 <= len(normalized) <= USERNAME_MAX_LENGTH or not _USERNAME_RE.fullmatch(normalized):
+            raise ValueError("query is invalid")
+        return self._repository.search_accounts(normalized, requester.account_id, 10)
+
+    def username_available(self, username: str) -> bool:
+        """Validate and check one normalized username without exposing its account."""
+        normalized = normalize_username(username)
+        return self._repository.get_by_username(normalized) is None
+
+    def invite_existing_account(self, owner: UserAccount, target_account_id: str, relationship: str) -> Invitation:
+        """Issue a pending invitation to an existing account without creating it."""
+        if owner.role is not AccountRole.OWNER or not isinstance(target_account_id, str):
+            raise AuthenticationError({"reason": "owner_not_found"})
+        target = self._repository.get_by_account_id(target_account_id)
+        if target is None or target.account_id == owner.account_id:
+            raise ValueError("account unavailable")
+        if any(link.account_id == target.account_id for link in self._repository.list_relationships_for_owner(owner.account_id)):
+            raise ValueError("beneficiary relationship already exists")
+        if not isinstance(relationship, str):
+            raise ValueError("relationship is invalid")
+        normalized_relationship = unicodedata.normalize("NFKC", relationship).strip()
+        if not 1 <= len(normalized_relationship) <= 64:
+            raise ValueError("relationship is invalid")
+        now = self._now()
+        owner_invitations = self._repository.list_invitations(owner.account_id)
+        for invitation in owner_invitations:
+            if invitation.target_account_id == target.account_id and invitation.status == "pending" and invitation.expires_at > now:
+                raise ValueError("invitation already pending")
+        if sum(not item.used and item.expires_at > now for item in owner_invitations) >= MAX_OUTSTANDING_INVITATIONS:
+            raise ValueError("invitation limit reached")
+        person_id = "person_" + hashlib.sha256(target.account_id.encode()).hexdigest()[:24]
+        code = secrets.token_urlsafe(32)
+        invitation = Invitation(self._hash_invitation(code), owner.account_id, person_id, now + timedelta(days=30), target_account_id=target.account_id, relationship=normalized_relationship)
+        self._repository.add_invitation(invitation, now=now)
+        return invitation
+
+    def respond_to_existing_invitation(self, invitation_id: str, recipient: UserAccount, *, accept: bool) -> Invitation:
+        return self._repository.invitation_for_account(invitation_id, recipient.account_id, now=self._now(), accept=accept)
 
     def register_beneficiary(
         self,
@@ -295,6 +341,21 @@ class AuthService:
         self._login_failures.pop(normalized_username, None)
         return self._issue_token(account, now)
 
+    def change_password(
+        self, account: UserAccount, current_password: str, new_password: str
+    ) -> None:
+        """Verify the current password and store a newly hashed password."""
+        normalized_current = normalize_password(current_password)
+        normalized_new = normalize_password(new_password)
+        if not check_password_hash(account.password_hash, normalized_current):
+            raise ValueError("current password is incorrect")
+        if hmac.compare_digest(normalized_current, normalized_new):
+            raise ValueError("new password must be different")
+        self._reject_username_password_match(account.username, normalized_new)
+        self._repository.update_password(
+            account.account_id, generate_password_hash(normalized_new)
+        )
+
     def account_from_token(self, token: str) -> UserAccount:
         """Decode a token and re-read the account identified by opaque ``sub``."""
         secret = self._require_secret()
@@ -362,10 +423,23 @@ class AuthService:
 
     def registered_person_ids(self, owner_id: str) -> tuple[str, ...]:
         """Return casefolded registered person IDs, never beneficiary usernames."""
-        return tuple(
+        legacy = (account.person_id.casefold() for account in self._repository.list_for_owner(owner_id))
+        linked = (relation.person_id.casefold() for relation in self._repository.list_relationships_for_owner(owner_id))
+        return tuple(sorted(set((*legacy, *linked))))
+
+    def verified_beneficiary_person_ids(self, owner_id: str) -> tuple[str, ...]:
+        """Return person IDs backed by an owner-bound beneficiary account or link."""
+        repository = self._repository
+        registered = {
             account.person_id.casefold()
-            for account in self._repository.list_for_owner(owner_id)
-        )
+            for account in repository.list_for_owner(owner_id)
+            if account.role is AccountRole.BENEFICIARY
+        }
+        for relationship in repository.list_relationships_for_owner(owner_id):
+            account = repository.get_by_account_id(relationship.account_id)
+            if account is not None and account.role is AccountRole.BENEFICIARY:
+                registered.add(relationship.person_id.casefold())
+        return tuple(sorted(registered))
 
     def _issue_token(self, account: UserAccount, now: datetime) -> str:
         secret = self._require_secret()

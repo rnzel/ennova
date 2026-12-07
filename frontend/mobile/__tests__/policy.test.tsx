@@ -1,19 +1,40 @@
-// Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
-// Paradigm: n/a (interface tests)
-
+import { useEffect } from 'react'
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native'
 import PolicyScreen from '@/app/(tabs)/policy'
-import { initialPolicy } from '@/data/mockData'
 import { PolicyPublishManager } from '@/components/PolicyPublishManager'
 import { AppDataProvider } from '@/context/AppDataProvider'
 import { AuthProvider, useAuth } from '@/context/AuthProvider'
 
 let authContext: ReturnType<typeof useAuth> | null = null
-let requests: { path: string; method: string }[] = []
+let requests: { path: string; method: string; body?: unknown }[] = []
 
-function AuthCapture() {
-  authContext = useAuth()
+function AuthCapture({ onReady }: { onReady: (value: ReturnType<typeof useAuth>) => void }) {
+  const value = useAuth()
+  useEffect(() => onReady(value), [onReady, value])
   return null
+}
+
+function captureAuth(value: ReturnType<typeof useAuth>) {
+  authContext = value
+}
+
+async function renderPolicy() {
+  return await render(
+    <AuthProvider>
+      <AppDataProvider>
+        <AuthCapture onReady={captureAuth} />
+        <PolicyScreen />
+        <PolicyPublishManager />
+      </AppDataProvider>
+    </AuthProvider>,
+  )
+}
+
+async function login() {
+  await act(async () => {
+    if (!authContext) throw new Error('Auth context was not captured')
+    await authContext.login('fictional-owner', 'fictional-password')
+  })
 }
 
 describe('PolicyScreen', () => {
@@ -24,132 +45,49 @@ describe('PolicyScreen', () => {
     globalThis.fetch = jest.fn().mockImplementation(async (url: string, options?: RequestInit) => {
       const path = new URL(url).pathname
       const method = options?.method ?? 'GET'
-      requests.push({ path, method })
+      const body = options?.body ? JSON.parse(String(options.body)) : undefined
+      requests.push({ path, method, body })
       const payload = path === '/auth/login'
         ? { access_token: 'fictional-token', token_type: 'Bearer' }
-        : path === '/policy'
-          ? { version: 1, status: 'active' }
-          : { entries: [] }
-      return {
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify(payload),
-      } as Response
+        : path === '/auth/beneficiaries'
+          ? { results: [{ recipient_id: 'maria', username: 'Maria' }] }
+          : path === '/policy'
+            ? { version: 1, status: 'active' }
+            : { entries: [] }
+      return { ok: true, status: 200, text: async () => JSON.stringify(payload) } as Response
     })
   })
 
-  it('generates policy source text for a deny rule', async () => {
-    const view = await render(
-      <AuthProvider>
-        <AppDataProvider>
-          <>
-            <PolicyScreen />
-            <PolicyPublishManager />
-          </>
-        </AppDataProvider>
-      </AuthProvider>,
-    )
+  it('generates readable policy from beneficiary, permission, and entry selections', async () => {
+    const view = await renderPolicy()
+    await login()
+    await waitFor(() => expect(view.getAllByRole('button', { name: 'Maria' }).length).toBeGreaterThan(0))
 
-    await fireEvent.press(view.getByRole('button', { name: 'Read access: deny verbatim' }))
-    await fireEvent.press(view.getByRole('button', { name: 'Generate policy text' }))
-
-    expect(view.getByLabelText('Policy source').props.value).toContain(
-      'may not read verbatim of entries tagged "Family"',
-    )
+    await fireEvent.press(view.getByRole('button', { name: /^Summary/ }))
+    await fireEvent.press(view.getByRole('button', { name: 'Show advanced policy language' }))
+    expect(view.getByText(/protocol maria:/)).toBeTruthy()
+    expect(view.getByText(/allow summary/)).toBeTruthy()
   })
 
-  it('keeps the sample policy in preview and starts an authenticated owner with a blank source', async () => {
-    const view = await render(
-      <AuthProvider>
-        <AppDataProvider>
-          <AuthCapture />
-          <PolicyScreen />
-          <PolicyPublishManager />
-        </AppDataProvider>
-      </AuthProvider>,
-    )
-
-    expect(view.getByLabelText('Policy source').props.value).toBe(initialPolicy)
-    await act(async () => {
-      if (!authContext) throw new Error('Auth context was not captured')
-      await authContext.login('fictional-owner', 'fictional-password')
-    })
-
-    expect(view.getByLabelText('Policy source').props.value).toBe('')
-    expect(view.getByText(/No active policy source is loaded/)).toBeTruthy()
-    expect(
-      view.getByRole('button', { name: 'Review policy replacement' }).props.accessibilityState.disabled,
-    ).toBe(true)
+  it('does not expose a letter release-date setting in the Policy Maker', async () => {
+    const view = await renderPolicy()
+    await login()
+    expect(view.queryByLabelText('Release date')).toBeNull()
+    expect(view.getByText(/Individual letters keep their own release date in the Letter Composer/)).toBeTruthy()
   })
 
-  it('rejects an impossible calendar date before generating policy text', async () => {
-    const view = await render(
-      <AuthProvider>
-        <AppDataProvider>
-          <PolicyScreen />
-          <PolicyPublishManager />
-        </AppDataProvider>
-      </AuthProvider>,
-    )
-
-    await fireEvent.changeText(view.getByLabelText('Release date'), '2040-02-30')
-    await fireEvent.press(view.getByRole('button', { name: 'Generate policy text' }))
-
-    expect(view.getByText('Enter a real calendar date in YYYY-MM-DD format.')).toBeTruthy()
-    expect(view.getByLabelText('Policy source').props.value).toBe(initialPolicy)
-  })
-
-  it('sanitizes template IDs and confirms the full source before local preview save', async () => {
-    const view = await render(
-      <AuthProvider>
-        <AppDataProvider>
-          <>
-            <PolicyScreen />
-            <PolicyPublishManager />
-          </>
-        </AppDataProvider>
-      </AuthProvider>,
-    )
-
-    await fireEvent.changeText(view.getByLabelText('Recipient identifier'), 'release')
-    await fireEvent.press(view.getByRole('button', { name: 'Generate policy text' }))
-    expect(view.getByLabelText('Policy source').props.value).toContain('to person_release')
-
-    await fireEvent.press(view.getByRole('button', { name: 'Review policy replacement' }))
-    expect(view.getByText(/This source will not be sent to the backend/)).toBeTruthy()
-    expect(view.getByText(/protocol family:/)).toBeTruthy()
-    expect(view.getByText(/whole active policy/)).toBeTruthy()
-
-    await fireEvent.press(view.getByRole('button', { name: 'Confirm local policy preview' }))
-    expect(view.getByText(/Preview saved locally only/)).toBeTruthy()
-  })
-
-  it('sends an authenticated policy only after confirming the complete source', async () => {
-    const view = await render(
-      <AuthProvider>
-        <AppDataProvider>
-          <AuthCapture />
-          <PolicyScreen />
-          <PolicyPublishManager />
-        </AppDataProvider>
-      </AuthProvider>,
-    )
-    await act(async () => {
-      if (!authContext) throw new Error('Auth context was not captured')
-      await authContext.login('fictional-owner', 'fictional-password')
-    })
-
-    await fireEvent.press(view.getByRole('button', { name: 'Generate policy text' }))
-    await fireEvent.press(view.getByRole('button', { name: 'Review policy replacement' }))
+  it('sends policy only after confirming the generated source', async () => {
+    const view = await renderPolicy()
+    await login()
+    await waitFor(() => expect(view.getAllByRole('button', { name: 'Maria' }).length).toBeGreaterThan(0))
+    await fireEvent.press(view.getByRole('button', { name: /^Summary/ }))
+    await fireEvent.press(view.getByRole('button', { name: 'Review and publish policy' }))
     expect(view.getByText(/This replaces the whole active policy/)).toBeTruthy()
     expect(requests.some((request) => request.path === '/policy' && request.method === 'PUT')).toBe(false)
 
-    await fireEvent.press(
-      view.getByRole('button', { name: 'Confirm and replace complete policy' }),
-    )
-    await waitFor(() => {
-      expect(view.getByText('Policy submitted successfully.')).toBeTruthy()
-    })
-    expect(requests.filter((request) => request.path === '/policy' && request.method === 'PUT')).toHaveLength(1)
+    await fireEvent.press(view.getByRole('button', { name: 'Confirm and replace complete policy' }))
+    await waitFor(() => expect(view.getByText('Policy saved successfully.')).toBeTruthy())
+    const publication = requests.find((request) => request.path === '/policy' && request.method === 'PUT')
+    expect(publication?.body).toEqual({ source: expect.stringContaining('allow summary') })
   })
 })
