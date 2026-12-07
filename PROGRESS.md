@@ -266,6 +266,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - [ ] Sign-in, write entries, policy builder (templates + plain-language preview + advanced editor), ask questions, cited answers, denied-access messages
 - [ ] Policy builder always generates policy text through the parser
 - **Note:** a mobile interface is a listed extra. Confirm with instructor first.
+- **Editor quality work (F11g):** Diary/letter actions now drop the safe-area and content bottom padding while the keyboard is visible, and unsaved changes use a custom ENNOVA-styled modal; all 19 editor tests pass. Workspace typecheck still reports existing dependency and icon-prop errors, and Android-device checks remain outstanding. See `FRONTEND_PROGRESS.md`.
 
 ---
 

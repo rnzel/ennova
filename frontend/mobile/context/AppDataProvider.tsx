@@ -1,22 +1,18 @@
 // Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
 // Paradigm: Scripting (API orchestration and in-memory UI state)
 
-import { createContext, useContext, useEffect, useState, type PropsWithChildren } from 'react'
-import { initialBeneficiaries, initialEntries, initialPolicy } from '../data/mockData'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react'
+import { initialEntries, initialPolicy } from '../data/mockData'
 import type { Beneficiary, DiaryEntry, NewBeneficiary, NewEntry } from '../types'
 import { useAuth } from './AuthProvider'
-import { ApiError, apiRequest, type ApiEntryList, type PolicyUpdateResponse } from '@/services/api'
-
-export type PolicyPublishIntent = 'policy' | 'letter-release'
+import { ApiError, apiRequest, type ApiEntryDetail, type ApiEntryList, type PolicyUpdateResponse } from '@/services/api'
 
 export type PolicyPublishOutcome = {
-  intent: PolicyPublishIntent
   source: string
   mode: 'backend' | 'preview'
 }
 
 type PolicyConfirmation = {
-  intent: PolicyPublishIntent
   mode: 'backend' | 'preview'
   source: string
 }
@@ -25,8 +21,6 @@ type AppData = {
   entries: DiaryEntry[]
   beneficiaries: Beneficiary[]
   policy: string
-  pendingReleaseSource: string | null
-  pendingReleaseError: string
   policyConfirmation: PolicyConfirmation | null
   policyConfirmationError: string
   policyPublishOutcome: PolicyPublishOutcome | null
@@ -35,12 +29,13 @@ type AppData = {
   addEntry: (entry: NewEntry) => void
   addBeneficiary: (beneficiary: NewBeneficiary) => void
   setPolicy: (policy: string) => void
-  requestPolicyConfirmation: (source: string, intent: PolicyPublishIntent) => void
+  requestPolicyConfirmation: (source: string) => void
   cancelPolicyConfirmation: () => void
-  retryPendingRelease: () => void
   confirmPolicyUpdate: () => Promise<boolean>
   clearPolicyPublishOutcome: () => void
   refreshEntries: () => Promise<void>
+  loadEntryDetail: (entryId: string) => Promise<ApiEntryDetail>
+  entryDetails: Record<string, ApiEntryDetail>
   entriesLoading: boolean
   entriesError: string
 }
@@ -50,10 +45,15 @@ const AppDataContext = createContext<AppData | null>(null)
 export function AppDataProvider({ children }: PropsWithChildren) {
   const { accessToken, accountRole, clearRejectedSession } = useAuth()
   const [entries, setEntries] = useState(initialEntries)
-  const [beneficiaries, setBeneficiaries] = useState(initialBeneficiaries)
-  const [policy, setPolicy] = useState(accessToken ? '' : initialPolicy)
-  const [pendingReleaseSource, setPendingReleaseSource] = useState<string | null>(null)
-  const [pendingReleaseError, setPendingReleaseError] = useState('')
+  const [beneficiaries, setBeneficiaries] = useState<Beneficiary[]>([])
+  const [policyState, setPolicyState] = useState({
+    token: accessToken,
+    source: accessToken ? '' : initialPolicy,
+  })
+  const policy = policyState.token === accessToken
+    ? policyState.source
+    : accessToken ? '' : initialPolicy
+  const setPolicy = (source: string) => setPolicyState({ token: accessToken, source })
   const [policyConfirmation, setPolicyConfirmation] = useState<PolicyConfirmation | null>(null)
   const [policyConfirmationError, setPolicyConfirmationError] = useState('')
   const [policyPublishOutcome, setPolicyPublishOutcome] = useState<PolicyPublishOutcome | null>(null)
@@ -61,12 +61,58 @@ export function AppDataProvider({ children }: PropsWithChildren) {
   const [isPublishingPolicy, setIsPublishingPolicy] = useState(false)
   const [entriesLoading, setEntriesLoading] = useState(false)
   const [entriesError, setEntriesError] = useState('')
+  const [entryDetailState, setEntryDetailState] = useState<{
+    token: string | null
+    entries: Record<string, ApiEntryDetail>
+  }>({ token: accessToken, entries: {} })
+  const entryDetails = entryDetailState.token === accessToken ? entryDetailState.entries : {}
+  const entryDetailCache = useRef(new Map<string, ApiEntryDetail>())
+  const entryDetailRequests = useRef(new Map<string, Promise<ApiEntryDetail>>())
+  const currentToken = useRef(accessToken)
   useEffect(() => {
-    setPolicy(accessToken ? '' : initialPolicy)
+    currentToken.current = accessToken
   }, [accessToken])
 
-  const refreshEntries = async () => {
+  useEffect(() => {
+    entryDetailCache.current.clear()
+    entryDetailRequests.current.clear()
+  }, [accessToken, accountRole])
+
+  const loadEntryDetail = useCallback((entryId: string): Promise<ApiEntryDetail> => {
+    if (!accessToken || accountRole !== 'owner') {
+      return Promise.reject(new ApiError(403, 'owner_required', 'Sign in as the owner to read this entry.'))
+    }
+    const requestKey = `${accessToken}:${entryId}`
+    const cached = entryDetailCache.current.get(requestKey)
+    if (cached) return Promise.resolve(cached)
+    const pending = entryDetailRequests.current.get(requestKey)
+    if (pending) return pending
+    const token = accessToken
+    const request = apiRequest<ApiEntryDetail>(`/entries/${encodeURIComponent(entryId)}`, { token })
+      .then((detail) => {
+        if (currentToken.current === token) {
+          entryDetailCache.current.set(requestKey, detail)
+          setEntryDetailState((current) => ({
+            token,
+            entries: current.token === token
+              ? { ...current.entries, [entryId]: detail }
+              : { [entryId]: detail },
+          }))
+        }
+        return detail
+      })
+      .finally(() => {
+        if (entryDetailRequests.current.get(requestKey) === request) {
+          entryDetailRequests.current.delete(requestKey)
+        }
+      })
+    entryDetailRequests.current.set(requestKey, request)
+    return request
+  }, [accessToken, accountRole])
+
+  const refreshEntries = useCallback(async () => {
     if (!accessToken) return
+    await Promise.resolve()
     if (accountRole === 'beneficiary') {
       setEntries([])
       setEntriesError('')
@@ -87,17 +133,18 @@ export function AppDataProvider({ children }: PropsWithChildren) {
         )
         return {
           id: entry.entry_id,
-          title: entry.entry_id,
+          title: entry.title ?? entry.entry_id,
           date,
+          createdAt: entry.created_at,
           summary: entry.topics.length
             ? `Topics: ${entry.topics.join(', ')}`
             : 'Metadata only; entry content is not available.',
           content: '',
-          visibility: 'Private',
           writingMode: 'Verbatim',
           source: 'api',
           kind: entry.kind,
           topics: entry.topics,
+          mentionedAccountIds: entry.mentioned_account_ids ?? [],
           disclaimer: entry.disclaimer,
         }
       }))
@@ -112,20 +159,22 @@ export function AppDataProvider({ children }: PropsWithChildren) {
     } finally {
       setEntriesLoading(false)
     }
-  }
+  }, [accessToken, accountRole, clearRejectedSession])
 
   useEffect(() => {
-    if (accessToken) {
-      void refreshEntries()
-    }
-  }, [accessToken, accountRole])
+    if (!accessToken) return
+    const refreshTimer = setTimeout(() => { void refreshEntries() }, 0)
+    return () => clearTimeout(refreshTimer)
+  }, [accessToken, accountRole, refreshEntries])
 
   const addEntry = (entry: NewEntry) => {
+    const createdAt = new Date()
     setEntries((current) => [
       {
         ...entry,
         id: `entry-${Date.now()}`,
-        date: new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date()),
+        date: new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(createdAt),
+        createdAt: createdAt.toISOString(),
       },
       ...current,
     ])
@@ -143,17 +192,12 @@ export function AppDataProvider({ children }: PropsWithChildren) {
     ])
   }
 
-  const requestPolicyConfirmation = (source: string, intent: PolicyPublishIntent) => {
+  const requestPolicyConfirmation = (source: string) => {
     setPolicyPublishOutcome(null)
     setPolicyConfirmationError('')
-    if (intent === 'letter-release') {
-      setPendingReleaseSource(source)
-      setPendingReleaseError('')
-    }
     setPolicyConfirmation({
       source,
-      intent,
-      mode: intent === 'letter-release' || accessToken ? 'backend' : 'preview',
+      mode: accessToken ? 'backend' : 'preview',
     })
   }
 
@@ -162,36 +206,18 @@ export function AppDataProvider({ children }: PropsWithChildren) {
     setPolicyConfirmationError('')
   }
 
-  const retryPendingRelease = () => {
-    if (!pendingReleaseSource || policyFrozen) return
-    setPolicyConfirmationError('')
-    setPendingReleaseError('')
-    setPolicyConfirmation({
-      source: pendingReleaseSource,
-      intent: 'letter-release',
-      mode: 'backend',
-    })
-  }
-
   const confirmPolicyUpdate = async (): Promise<boolean> => {
     if (!policyConfirmation || isPublishingPolicy) return false
     const confirmation = policyConfirmation
 
     if (!accessToken) {
       if (confirmation.mode === 'backend') {
-        const message = confirmation.intent === 'letter-release'
-          ? 'Sign in again to set the release date.'
-          : 'Sign in again to publish this policy.'
-        setPolicyConfirmationError(message)
-        if (confirmation.intent === 'letter-release') {
-          setPendingReleaseError(message)
-        }
+        setPolicyConfirmationError('Sign in again to publish this policy.')
         return false
       }
       setPolicy(confirmation.source)
       setPolicyConfirmation(null)
       setPolicyPublishOutcome({
-        intent: confirmation.intent,
         source: confirmation.source,
         mode: 'preview',
       })
@@ -208,13 +234,8 @@ export function AppDataProvider({ children }: PropsWithChildren) {
       })
       setPolicy(confirmation.source)
       setPolicyFrozen(false)
-      if (confirmation.intent === 'letter-release') {
-        setPendingReleaseSource(null)
-        setPendingReleaseError('')
-      }
       setPolicyConfirmation(null)
       setPolicyPublishOutcome({
-        intent: confirmation.intent,
         source: confirmation.source,
         mode: 'backend',
       })
@@ -222,9 +243,7 @@ export function AppDataProvider({ children }: PropsWithChildren) {
     } catch (error) {
       clearRejectedSession(error)
       const message = error instanceof ApiError && error.status === 401
-        ? confirmation.intent === 'letter-release'
-          ? 'Your session expired. Sign in again to set the release date.'
-          : 'Your session expired. Sign in again to publish this policy.'
+        ? 'Your session expired. Sign in again to publish this policy.'
         : error instanceof ApiError
           ? error.message
           : 'The policy could not be saved.'
@@ -232,9 +251,6 @@ export function AppDataProvider({ children }: PropsWithChildren) {
         setPolicyFrozen(true)
       }
       setPolicyConfirmationError(message)
-      if (confirmation.intent === 'letter-release') {
-        setPendingReleaseError(message)
-      }
       return false
     } finally {
       setIsPublishingPolicy(false)
@@ -247,8 +263,6 @@ export function AppDataProvider({ children }: PropsWithChildren) {
         entries,
         beneficiaries,
         policy,
-        pendingReleaseSource,
-        pendingReleaseError,
         policyConfirmation,
         policyConfirmationError,
         policyPublishOutcome,
@@ -259,10 +273,11 @@ export function AppDataProvider({ children }: PropsWithChildren) {
         setPolicy,
         requestPolicyConfirmation,
         cancelPolicyConfirmation,
-        retryPendingRelease,
         confirmPolicyUpdate,
         clearPolicyPublishOutcome: () => setPolicyPublishOutcome(null),
         refreshEntries,
+        loadEntryDetail,
+        entryDetails,
         entriesLoading,
         entriesError,
       }}

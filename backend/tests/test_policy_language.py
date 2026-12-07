@@ -9,6 +9,7 @@ import pytest
 
 from app.errors import PolicySyntaxError
 from app.policy import (
+    AllEntriesSelector,
     DefaultWritingMode,
     MayNotRead,
     MayNotSeeExistence,
@@ -36,10 +37,35 @@ def test_handout_sample_policy_parses_verbatim_and_emits_expected_facts():
     assert facts == (
         "grant(maria, existence, mentioning(maria)).",
         "grant(maria, summary, tagged(family)).",
-        "release(maria, 'To my daughter', date(2040,5,1)).",
+        "grant(maria, verbatim, tagged(letters)).",
+        "deny(maria, verbatim, tagged(private)).",
         "custody_rule(adam_jr, trustee_unavailable, 90).",
         "default_mode(light_fix).",
     )
+
+
+def test_concise_permissions_support_all_entries_and_existing_selectors():
+    policy = parse(
+        "protocol maria:\n"
+        "    allow existence\n"
+        '    allow summary for tag "Family"\n'
+        "    deny full_access for mentioning maria\n"
+        "default writing review\n"
+    )
+    block = policy.statements[0]
+    assert isinstance(block, ProtocolBlock)
+    assert isinstance(block.statements[0].selector, AllEntriesSelector)
+    assert interpret(policy) == (
+        "grant(maria, existence, all_entries).",
+        "grant(maria, summary, tagged(family)).",
+        "deny(maria, verbatim, mentioning(maria)).",
+        "default_mode(review).",
+    )
+
+
+def test_concise_custodian_statement_preserves_unavailability_threshold():
+    policy = parse("custodian adam_jr after 90 days unavailable\n")
+    assert interpret(policy) == ("custody_rule(adam_jr, trustee_unavailable, 90).",)
 
 
 def test_protocol_ast_is_immutable_and_contains_typed_allow_and_deny_nodes():

@@ -33,11 +33,13 @@ export function ChatConversation({
   token,
   clearRejectedSession,
   compact = false,
+  ownerId,
 }: {
   role: ChatRole
   token: string | null
   clearRejectedSession: (error: unknown) => boolean
   compact?: boolean
+  ownerId?: string
 }) {
   const [question, setQuestion] = useState('')
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -75,7 +77,7 @@ export function ChatConversation({
     setRetryQuestion(submittedQuestion)
     setIsLoading(true)
     try {
-      const response = await askChat(role, token, submittedQuestion, conversationId)
+      const response = await askChat(role, token, submittedQuestion, conversationId, ownerId)
       if (role === 'owner' && response.conversation_id) {
         setConversationId(response.conversation_id)
       }
@@ -100,15 +102,14 @@ export function ChatConversation({
     }
   }
 
-  const title = role === 'owner' ? 'Your diary assistant' : 'Shared diary assistant'
+  const title = role === 'owner' ? 'Your diary assistant' : 'Beneficiary diary assistant'
   const suggestions = role === 'owner' ? OWNER_SUGGESTIONS : []
 
   return (
     <View style={[styles.conversation, compact && styles.compact]}>
       <View style={styles.heading}>
         <View style={styles.titleBlock}>
-          <Text style={styles.eyebrow}>{role === 'owner' ? 'YOUR PRIVATE DIARY' : 'PERMITTED RECORDS'}</Text>
-          <Text style={styles.title}>{compact ? title : 'Ask about your memories.'}</Text>
+          <Text style={styles.title}>{compact ? title : 'Ennova Chat'}</Text>
         </View>
         <Pressable
           accessibilityRole="button"
@@ -244,11 +245,6 @@ export function ChatConversation({
           <Text style={styles.sendText}>{isLoading ? '…' : 'Send'}</Text>
         </Pressable>
       </View>
-      <Text style={styles.privacyNote}>
-        {role === 'owner'
-          ? 'Answers use verified records retrieved for your account.'
-          : 'Access is checked by the diary owner’s policy for every question.'}
-      </Text>
     </View>
   )
 }
@@ -310,5 +306,4 @@ const styles = StyleSheet.create({
   sendButton: { minWidth: 64, minHeight: minimumTouchTarget, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.cyan },
   sendText: { color: colors.navy, fontSize: 13, fontWeight: '800' },
   disabled: { opacity: 0.5 },
-  privacyNote: { color: colors.muted, fontSize: 10, textAlign: 'center', paddingBottom: spacing.xs },
 })

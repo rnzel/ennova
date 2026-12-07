@@ -38,7 +38,7 @@ keeps compact synthetic facts for isolated Prolog rule cases.
 | release_hierarchy | maria | e_letter | summary | 2040-05-01 | maria_sample | active | allow |
 | release_hierarchy | maria | e_letter | verbatim | 2040-05-01 | maria_sample | active | allow |
 | release_hierarchy | maria | e_letter | summary | 2040-04-30 | maria_sample | active | deny |
-| broad_grant_letter | maria | e_letter | verbatim | 2040-05-01 | letters_grant | active | deny |
+| broad_grant_letter | maria | e_letter | verbatim | 2040-05-01 | letters_grant | active | allow |
 | wrong_recipient | nora | e_letter | verbatim | 2040-05-01 | maria_sample | active | deny |
 | deny_release | maria | e_letter | verbatim | 2040-05-01 | letter_deny | active | deny |
 | default_deny | maria | missing_entry | summary | 2040-05-01 | maria_sample | active | deny |

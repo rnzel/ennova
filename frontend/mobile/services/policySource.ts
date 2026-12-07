@@ -3,6 +3,13 @@
 
 const reservedPolicyWords = new Set([
   'protocol',
+  'allow',
+  'deny',
+  'full_access',
+  'for',
+  'tag',
+  'custodian',
+  'after',
   'may',
   'see',
   'existence',
@@ -34,6 +41,63 @@ const reservedPolicyWords = new Set([
   'review',
 ])
 
+export type PolicyAccessLevel = 'none' | 'existence' | 'summary' | 'full_access'
+export type PolicySelector =
+  | { kind: 'all' }
+  | { kind: 'tag'; value: string }
+  | { kind: 'mentioning'; value: string }
+
+export type PolicyBuilderValues = {
+  beneficiaryId: string
+  accessLevel: PolicyAccessLevel
+  deniedLevel: PolicyAccessLevel
+  selector: PolicySelector
+  custodianId: string
+  unavailableDays: string
+  trusteeId: string
+  writingMode: 'verbatim' | 'light_fix' | 'review'
+}
+
+function policySelectorSource(selector: PolicySelector): string {
+  if (selector.kind === 'all') return ''
+  if (selector.kind === 'tag') {
+    if (!selector.value.trim()) throw new Error('Select an entry tag.')
+    return ` for tag ${JSON.stringify(selector.value.trim())}`
+  }
+  if (!isPolicyPersonId(selector.value)) throw new Error('Select a registered beneficiary for the mention selector.')
+  return ` for mentioning ${selector.value}`
+}
+
+export function buildPolicySource(values: PolicyBuilderValues): string {
+  const lines: string[] = []
+  const selector = policySelectorSource(values.selector)
+  const protocolLines: string[] = []
+
+  if (values.accessLevel !== 'none') {
+    if (!isPolicyPersonId(values.beneficiaryId)) throw new Error('Select a registered beneficiary.')
+    protocolLines.push(`    allow ${values.accessLevel}${selector}`)
+  }
+  if (values.deniedLevel !== 'none') {
+    if (!isPolicyPersonId(values.beneficiaryId)) throw new Error('Select a registered beneficiary.')
+    protocolLines.push(`    deny ${values.deniedLevel}${selector}`)
+  }
+  if (protocolLines.length) {
+    lines.push(`protocol ${values.beneficiaryId}:`, ...protocolLines)
+  }
+
+  if (values.custodianId) {
+    if (!isPolicyPersonId(values.custodianId)) throw new Error('Select a registered custodian.')
+    if (!/^\d+$/.test(values.unavailableDays)) throw new Error('Enter a whole number of unavailable days.')
+    lines.push(`custodian ${values.custodianId} after ${values.unavailableDays} days unavailable`)
+  }
+  if (values.trusteeId) {
+    if (!isPolicyPersonId(values.trusteeId)) throw new Error('Select a registered trustee.')
+    lines.push(`trustee is ${values.trusteeId}`)
+  }
+  lines.push(`default writing ${values.writingMode}`)
+  return `${lines.join('\n')}\n`
+}
+
 export function isPolicyPersonId(value: string): boolean {
   return /^[a-z][a-z0-9_]*$/.test(value) && !reservedPolicyWords.has(value)
 }
@@ -44,48 +108,6 @@ export function toPolicyPersonId(value: string, fallback = 'person'): string {
   if (!/^[a-z]/.test(identifier)) identifier = `person_${identifier}`
   if (reservedPolicyWords.has(identifier)) identifier = `person_${identifier}`
   return identifier
-}
-
-function releaseTitleFromLine(line: string): string | null {
-  const prefix = 'release letter '
-  if (!line.startsWith(`${prefix}"`)) return null
-
-  const start = prefix.length
-  let escaped = false
-  for (let index = start + 1; index < line.length; index += 1) {
-    const character = line[index]
-    if (escaped) {
-      escaped = false
-    } else if (character === '\\') {
-      escaped = true
-    } else if (character === '"') {
-      try {
-        const title: unknown = JSON.parse(line.slice(start, index + 1))
-        return typeof title === 'string' ? title : null
-      } catch {
-        return null
-      }
-    }
-  }
-  return null
-}
-
-export function buildReleasePolicySource(
-  source: string,
-  title: string,
-  recipient: string,
-  releaseDate: string,
-): string {
-  const matchingTitle = title.toLowerCase()
-  const lines = source.split(/\r?\n/)
-  if (source.endsWith('\n')) lines.pop()
-  const preservedLines = lines.filter((line) => {
-    const existingTitle = releaseTitleFromLine(line)
-    return existingTitle === null || existingTitle.toLowerCase() !== matchingTitle
-  })
-  const rule = `release letter ${JSON.stringify(title)} to ${recipient} when date >= ${releaseDate}`
-  const preservedSource = preservedLines.join('\n')
-  return preservedSource ? `${preservedSource}\n${rule}` : rule
 }
 
 export function isValidReleaseDate(value: string): boolean {

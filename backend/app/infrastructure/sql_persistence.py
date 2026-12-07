@@ -1,13 +1,15 @@
 """SQLAlchemy repositories for durable diary, access state and AI context."""
 from datetime import datetime, timezone
+import json
+from uuid import uuid4
 
-from sqlalchemy import select, func
+from sqlalchemy import inspect, select, func
 
 from app.extensions import db
 from app.models.account_persistence import AccountRecord
 from app.models.application_persistence import (
-    AuditEventRecord, DiaryEntryNameRecord, DiaryEntryRecord, DiaryEntryTopicRecord, DerivedSummaryRecord,
-    OwnerConversationRecord, OwnerLifecycleRecord, OwnerQuestionRecord,
+    AuditEventRecord, DiaryEntryMentionRecord, DiaryEntryNameRecord, DiaryEntryRecord, DiaryEntryTopicRecord, DerivedSummaryRecord, DerivedVersionRecord,
+    OwnerConversationRecord, OwnerLifecycleRecord, OwnerQuestionRecord, PendingWritingReviewRecord,
     PolicyVersionRecord,
 )
 from app.domain.diary import DiaryEntry, EntryRepository, LetterEntry, StoredEntry
@@ -15,17 +17,23 @@ from app.domain.processing import ChainedEntry, EntryData
 from app.services.api_state import AuditRecord, PolicyVersion
 from app.policy import parse
 from app.ai.model_summaries import SummaryArtifact
+from app.domain.writing_modes import DerivedVersion, ReviewSuggestion
+from app.domain.processing import DiffSegment
 
 
 def _aware(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
-def _stored(row):
+def _stored(row, *, mentions_enabled=True):
     timestamp = datetime.fromisoformat(row.source_timestamp)
     metadata = [("entry_id", row.entry_id), ("owner_id", row.owner_id), ("kind", row.kind)]
     metadata.extend(("name", item.name) for item in row.names)
     metadata.extend(("topic", item.topic) for item in row.topics)
+    mention_rows = row.mentions if mentions_enabled else ()
+    metadata.extend(("mentioned_account_id", item.account_id) for item in mention_rows)
+    if row.kind == "diary" and row.title is not None:
+        metadata.append(("title", row.title))
     if row.kind == "letter":
         if row.release_date is None:
             raise ValueError("Stored letter is missing its required release date.")
@@ -34,18 +42,25 @@ def _stored(row):
     data = EntryData(row.content, timestamp, tuple(metadata))
     tags = tuple(x.topic for x in row.topics)
     entry = (LetterEntry(row.entry_id, timestamp, row.content, row.title, row.recipient,
-                         row.release_date, tags)
-             if row.kind == "letter" else DiaryEntry(row.entry_id, timestamp, row.content, tags))
+                         row.release_date, tags, status=row.letter_status)
+             if row.kind == "letter" else DiaryEntry(row.entry_id, timestamp, row.content, tags, row.title))
     return StoredEntry(row.owner_id, entry, tuple(x.name for x in row.names),
                        tuple(x.topic for x in row.topics),
-                       ChainedEntry(data, row.previous_hash, row.digest))
+                       ChainedEntry(data, row.previous_hash, row.digest),
+                       tuple(x.account_id for x in mention_rows))
 
 
 class SQLAlchemyEntryRepository(EntryRepository):
     """Owner scoped append-only repository. Database rows retain exact hash inputs."""
+    @staticmethod
+    def _mentions_enabled():
+        return inspect(db.engine).has_table("diary_entry_mentions")
+
     def append(self, record):
         if not isinstance(record, StoredEntry):
             raise TypeError("record must be a StoredEntry.")
+        if record.mentioned_account_ids and not self._mentions_enabled():
+            raise RuntimeError("The database must be upgraded before saving account mentions.")
         try:
             # Serialize chain appends for one owner. The unique sequence constraint is
             # the final guard if a dialect cannot provide row-level locking.
@@ -67,9 +82,11 @@ class SQLAlchemyEntryRepository(EntryRepository):
                 created_at=record.entry.created_at, title=getattr(record.entry, "title", None),
                 recipient=getattr(record.entry, "recipient", None),
                 release_date=getattr(record.entry, "release_date", None),
+                letter_status=getattr(record.entry, "status", None),
                 previous_hash=record.chain_entry.previous_hash, digest=record.chain_entry.digest)
             row.names = [DiaryEntryNameRecord(ordinal=i, name=x) for i, x in enumerate(record.names)]
             row.topics = [DiaryEntryTopicRecord(ordinal=i, topic=x) for i, x in enumerate(record.topics)]
+            row.mentions = [DiaryEntryMentionRecord(ordinal=i, account_id=x) for i, x in enumerate(record.mentioned_account_ids)]
             db.session.add(row)
             db.session.commit()
         except Exception:
@@ -78,12 +95,13 @@ class SQLAlchemyEntryRepository(EntryRepository):
 
     def get(self, owner_id, entry_id):
         row = db.session.get(DiaryEntryRecord, (owner_id, entry_id))
-        return _stored(row) if row else None
+        return _stored(row, mentions_enabled=self._mentions_enabled()) if row else None
 
     def list_for_owner(self, owner_id):
         rows = db.session.execute(select(DiaryEntryRecord).where(
             DiaryEntryRecord.owner_id == owner_id).order_by(DiaryEntryRecord.sequence)).scalars()
-        return tuple(_stored(row) for row in rows)
+        mentions_enabled = self._mentions_enabled()
+        return tuple(_stored(row, mentions_enabled=mentions_enabled) for row in rows)
 
     def head_hash(self, owner_id):
         return db.session.execute(select(DiaryEntryRecord.digest).where(
@@ -145,6 +163,150 @@ class SQLAlchemySummaryStore:
             db.session.add(row)
         row.text, row.source_digest = artifact.text, artifact.source_digest
         db.session.commit()
+
+
+class SQLAlchemyDerivedVersionRepository:
+    """Owner-scoped append-only persistence for writing-mode results."""
+    @staticmethod
+    def _version(row):
+        changes = tuple(DiffSegment(**item) for item in json.loads(row.changes_json))
+        suggestions = tuple(ReviewSuggestion(**item) for item in json.loads(row.suggestions_json))
+        return {
+            "version_id": row.version_id,
+            "owner_id": row.owner_id,
+            "created_at": _aware(row.created_at),
+            "version": DerivedVersion(row.entry_id, row.source_digest, row.mode_name,
+                                       row.content, changes, suggestions),
+        }
+
+    def append(self, owner_id, version_id, version, created_at):
+        if not isinstance(version, DerivedVersion):
+            raise TypeError("version must be a DerivedVersion.")
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            raise ValueError("owner_id must be a non-empty string.")
+        if not isinstance(version_id, str) or not version_id.strip():
+            raise ValueError("version_id must be a non-empty string.")
+        if not isinstance(created_at, datetime) or created_at.tzinfo is None:
+            raise ValueError("created_at must be timezone-aware.")
+        try:
+            source = db.session.get(DiaryEntryRecord, (owner_id, version.source_entry_id))
+            if source is None:
+                raise ValueError("Source entry is unavailable for this owner.")
+            if source.digest != version.source_digest:
+                raise ValueError("Derived version source digest does not match the entry.")
+            row = DerivedVersionRecord(
+                version_id=version_id, owner_id=owner_id, entry_id=version.source_entry_id,
+                source_digest=version.source_digest, mode_name=version.mode_name,
+                content=version.text, created_at=created_at,
+                changes_json=json.dumps([{"operation": x.operation, "text": x.text} for x in version.changes]),
+                suggestions_json=json.dumps([{"code": x.code, "position": x.position, "message": x.message} for x in version.suggestions]),
+            )
+            db.session.add(row)
+            db.session.commit()
+            return self._version(row)
+        except Exception:
+            db.session.rollback()
+            raise
+
+    def get(self, owner_id, version_id):
+        row = db.session.get(DerivedVersionRecord, version_id)
+        return self._version(row) if row is not None and row.owner_id == owner_id else None
+
+    def list_for_entry(self, owner_id, entry_id):
+        rows = db.session.execute(select(DerivedVersionRecord).where(
+            DerivedVersionRecord.owner_id == owner_id,
+            DerivedVersionRecord.entry_id == entry_id).order_by(
+                DerivedVersionRecord.created_at, DerivedVersionRecord.version_id)).scalars()
+        return tuple(self._version(row) for row in rows)
+
+
+class SQLAlchemyPendingReviewRepository:
+    """Owner-scoped, durable pending Review proposals and single resolution."""
+    @staticmethod
+    def _review(row):
+        return {"review_id": row.review_id, "owner_id": row.owner_id, "entry_id": row.entry_id,
+                "source_digest": row.source_digest, "content": row.proposed_content,
+                "suggestions": tuple(json.loads(row.suggestions_json)), "created_at": _aware(row.created_at),
+                "status": row.status, "accepted_version_id": row.accepted_version_id,
+                "resolved_at": _aware(row.resolved_at) if row.resolved_at else None}
+
+    def append_pending(self, owner_id, review_id, entry_id, source_digest, content, suggestions, created_at):
+        source = db.session.get(DiaryEntryRecord, (owner_id, entry_id))
+        if source is None:
+            raise ValueError("Source entry is unavailable for this owner.")
+        if source.digest != source_digest:
+            raise ValueError("Review source digest does not match the entry.")
+        if not isinstance(created_at, datetime) or created_at.tzinfo is None:
+            raise ValueError("created_at must be timezone-aware.")
+        try:
+            row = PendingWritingReviewRecord(review_id=review_id, owner_id=owner_id, entry_id=entry_id,
+                source_digest=source_digest, proposed_content=content,
+                suggestions_json=json.dumps(list(suggestions), ensure_ascii=False), created_at=created_at,
+                status="pending")
+            db.session.add(row)
+            db.session.commit()
+            return self._review(row)
+        except Exception:
+            db.session.rollback()
+            raise
+
+    def get(self, owner_id, review_id):
+        row = db.session.get(PendingWritingReviewRecord, review_id)
+        return self._review(row) if row is not None and row.owner_id == owner_id else None
+
+    def list_for_entry(self, owner_id, entry_id):
+        rows = db.session.execute(select(PendingWritingReviewRecord).where(
+            PendingWritingReviewRecord.owner_id == owner_id,
+            PendingWritingReviewRecord.entry_id == entry_id).order_by(
+                PendingWritingReviewRecord.created_at, PendingWritingReviewRecord.review_id)).scalars()
+        return tuple(self._review(row) for row in rows)
+
+    def _resolve(self, owner_id, review_id, status, now, derived_repository=None, approved_content=None):
+        try:
+            statement = select(PendingWritingReviewRecord).where(
+                PendingWritingReviewRecord.review_id == review_id,
+                PendingWritingReviewRecord.owner_id == owner_id).with_for_update()
+            row = db.session.execute(statement).scalar_one_or_none()
+            if row is None:
+                raise ValueError("Review is unavailable.")
+            if row.status != "pending":
+                raise ValueError("Review has already been resolved.")
+            source = db.session.get(DiaryEntryRecord, (owner_id, row.entry_id))
+            if source is None or source.digest != row.source_digest:
+                raise ValueError("Review source digest is no longer current.")
+            if status == "accepted":
+                from app.domain.processing import diff
+                from app.domain.writing_modes import DerivedVersion
+                version_id = uuid4().hex
+                version = DerivedVersion(row.entry_id, row.source_digest, "review", approved_content,
+                                          diff(source.content, approved_content))
+                # Add both records in the same transaction; no inner repository commit.
+                derived = DerivedVersionRecord(version_id=version_id, owner_id=owner_id,
+                    entry_id=row.entry_id, source_digest=row.source_digest, mode_name="review",
+                    content=version.text, created_at=now,
+                    changes_json=json.dumps([{"operation": x.operation, "text": x.text} for x in version.changes]),
+                    suggestions_json="[]")
+                db.session.add(derived)
+                row.accepted_version_id = version_id
+            row.status, row.resolved_at = status, now
+            db.session.info["resolve_pending_review"] = True
+            db.session.flush()
+            db.session.info.pop("resolve_pending_review", None)
+            db.session.commit()
+            return self._review(row)
+        except Exception:
+            db.session.info.pop("resolve_pending_review", None)
+            db.session.rollback()
+            raise
+
+    def accept(self, owner_id, review_id, derived_version_id=None, *, approved_content, now):
+        # ID remains allocated server-side; the optional parameter preserves future call compatibility only.
+        if not isinstance(approved_content, str) or not approved_content.strip():
+            raise ValueError("Approved content must be non-empty.")
+        return self._resolve(owner_id, review_id, "accepted", now, approved_content=approved_content)
+
+    def reject(self, owner_id, review_id, *, now):
+        return self._resolve(owner_id, review_id, "rejected", now)
 
 
 class SQLAlchemyOwnerConversationStore:

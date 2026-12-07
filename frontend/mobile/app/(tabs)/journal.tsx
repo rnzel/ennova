@@ -1,56 +1,67 @@
 // Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
 // Paradigm: Functional (journal UI)
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'expo-router'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { AppScreen } from '@/components/AppScreen'
-import { EntryRow } from '@/components/EntryRow'
 import { PageTitle } from '@/components/PageTitle'
+import { WriteEntryButton } from '@/components/WriteEntryButton'
 import { useAppData } from '@/context/AppDataProvider'
 import { useAuth } from '@/context/AuthProvider'
 import { colors, spacing } from '@/constants/theme'
-import type { EntryVisibility } from '@/types'
+import type { DiaryEntry } from '@/types'
 
-const filters: ('All' | EntryVisibility)[] = ['All', 'Private', 'Shared', 'Restricted']
+type JournalCategory = 'diary' | 'letter'
 
 export default function JournalScreen() {
   const { entries, refreshEntries, entriesLoading, entriesError } = useAppData()
   const { accountRole } = useAuth()
   const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState<(typeof filters)[number]>('All')
+  const [category, setCategory] = useState<JournalCategory>('diary')
   const filtered = useMemo(
-    () => entries.filter((entry) => {
-      const matchesVisibility = filter === 'All' || entry.visibility === filter
-      const text = `${entry.title} ${entry.summary}`.toLowerCase()
-      return matchesVisibility && text.includes(query.toLowerCase())
-    }),
-    [entries, filter, query],
+    () => entries
+      .filter((entry) => {
+        if (entry.kind !== category) return false
+        const text = `${entry.title} ${entry.summary}`.toLowerCase()
+        return text.includes(query.toLowerCase())
+      })
+      .sort((left, right) => entryTimestamp(right) - entryTimestamp(left)),
+    [entries, query, category],
   )
 
   return (
-    <AppScreen>
+    <AppScreen floatingAction={accountRole === 'beneficiary' ? undefined : <WriteEntryButton variant="floating" />}>
       <PageTitle
-        eyebrow="YOUR JOURNAL"
-        title="Diary entries"
+        title="Journal"
         description="Your private collection of memories, notes, and letters."
       />
       {accountRole === 'beneficiary' ? (
         <View style={styles.status}>
           <Text style={styles.statusText}>
-            Shared memories are explored through answers controlled by the owner’s policy.
+            Permitted memories are explored through answers controlled by the owner’s policy.
           </Text>
           <Link href="/assistant" style={styles.retryText}>Open assistant</Link>
         </View>
-      ) : <Link href="/entries/new" asChild>
-        <Pressable
-          accessibilityRole="link"
-          accessibilityLabel="Write a new entry"
-          style={styles.newButton}
-        >
-          <Text style={styles.newButtonText}>＋  Write a new entry</Text>
-        </Pressable>
-      </Link>}
+      ) : null}
+      <View style={styles.categories}>
+        {([
+          ['diary', 'Diary'],
+          ['letter', 'Letter'],
+        ] as const).map(([kind, label]) => (
+          <Pressable
+            key={kind}
+            accessibilityRole="button"
+            accessibilityState={{ selected: category === kind }}
+            onPress={() => setCategory(kind)}
+            style={[styles.categoryButton, category === kind && styles.categoryButtonSelected]}
+          >
+            <Text style={[styles.categoryLabel, category === kind && styles.categoryLabelSelected]}>
+              {label}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
       <TextInput
         accessibilityLabel="Search entries"
         onChangeText={setQuery}
@@ -59,20 +70,6 @@ export default function JournalScreen() {
         style={styles.search}
         value={query}
       />
-      <View style={styles.filters}>
-        {filters.map((item) => (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Filter entries: ${item}`}
-            accessibilityState={{ selected: filter === item }}
-            key={item}
-            onPress={() => setFilter(item)}
-            style={[styles.filter, filter === item && styles.filterActive]}
-          >
-            <Text style={[styles.filterText, filter === item && styles.filterTextActive]}>{item}</Text>
-          </Pressable>
-        ))}
-      </View>
       {entriesLoading ? (
         <View style={styles.status}><Text style={styles.statusText}>Loading entries…</Text></View>
       ) : null}
@@ -90,7 +87,7 @@ export default function JournalScreen() {
         </View>
       ) : null}
       <View style={styles.list}>
-        {filtered.map((entry) => <EntryRow entry={entry} key={entry.id} />)}
+        {filtered.map((entry) => <JournalEntryCard entry={entry} key={entry.id} />)}
         {!entriesLoading && !entriesError && filtered.length === 0 && accountRole !== 'beneficiary' && (
           <View style={styles.empty}>
             <Text style={styles.emptyTitle}>
@@ -99,12 +96,54 @@ export default function JournalScreen() {
             <Text style={styles.emptyText}>
               {entries.length === 0
                 ? 'Write a new entry to add your first memory.'
-                : 'Try a different search or visibility filter.'}
+                : 'Try a different search.'}
             </Text>
           </View>
         )}
       </View>
     </AppScreen>
+  )
+}
+
+function entryTimestamp(entry: DiaryEntry) {
+  const timestamp = Date.parse(entry.createdAt ?? entry.date)
+  return Number.isNaN(timestamp) ? 0 : timestamp
+}
+
+function JournalEntryCard({ entry }: { entry: DiaryEntry }) {
+  const { entryDetails, loadEntryDetail } = useAppData()
+  const detail = entryDetails[entry.id]
+  const [previewUnavailable, setPreviewUnavailable] = useState(false)
+
+  useEffect(() => {
+    if (entry.source !== 'api' || detail || previewUnavailable) return
+    let active = true
+    loadEntryDetail(entry.id).catch(() => {
+      if (active) setPreviewUnavailable(true)
+    })
+    return () => { active = false }
+  }, [detail, entry.id, entry.source, loadEntryDetail, previewUnavailable])
+
+  const preview = entry.source === 'api'
+    ? detail?.content || (previewUnavailable ? 'Preview unavailable.' : 'Loading preview…')
+    : entry.summary || entry.content
+
+  return (
+    <View style={styles.entryCard}>
+      <Link href={{ pathname: '/entries/[id]', params: { id: entry.id } }} asChild>
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={`${entry.title || 'Journal entry'}, ${entry.date}`}
+          style={({ pressed }) => [styles.entryCardPressable, pressed && styles.entryCardPressed]}
+        >
+          <View style={styles.entryHeader}>
+            {entry.title ? <Text numberOfLines={1} style={styles.entryTitle}>{entry.title}</Text> : <View style={styles.entryTitleSpacer} />}
+            <Text numberOfLines={1} style={styles.entryDate}>{entry.date}</Text>
+          </View>
+          <Text numberOfLines={2} style={styles.entryPreview}>{preview}</Text>
+        </Pressable>
+      </Link>
+    </View>
   )
 }
 
@@ -134,17 +173,32 @@ const styles = StyleSheet.create({
     minHeight: 44,
     justifyContent: 'center',
   },
-  newButton: {
+  categories: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  categoryButton: {
+    flex: 1,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 46,
+    paddingHorizontal: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
     borderRadius: 12,
-    backgroundColor: colors.navy,
+    backgroundColor: colors.surface,
   },
-  newButtonText: {
-    color: colors.surface,
-    fontSize: 13,
+  categoryButtonSelected: {
+    borderColor: colors.teal,
+    backgroundColor: colors.teal,
+  },
+  categoryLabel: {
+    color: colors.navy,
+    fontSize: 12,
     fontWeight: '700',
+  },
+  categoryLabelSelected: {
+    color: colors.surface,
   },
   search: {
     minHeight: 46,
@@ -156,38 +210,56 @@ const styles = StyleSheet.create({
     color: colors.ink,
     fontSize: 13,
   },
-  filters: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  filter: {
-    minHeight: 44,
-    paddingHorizontal: 11,
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 999,
-    backgroundColor: colors.surface,
-  },
-  filterActive: {
-    borderColor: colors.teal,
-    backgroundColor: colors.cyan,
-  },
-  filterText: {
-    color: colors.muted,
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  filterTextActive: {
-    color: colors.navy,
-  },
   list: {
-    paddingHorizontal: spacing.sm,
+    paddingBottom: spacing.xl + 76,
+    gap: 12,
+  },
+  entryCard: {
+    width: '100%',
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 16,
+    borderRadius: 11,
+    padding: 16,
     backgroundColor: colors.surface,
+    overflow: 'hidden',
+  },
+  entryCardPressable: {
+    minHeight: 88,
+    justifyContent: 'center',
+    gap: 8,
+    padding: 18,
+  },
+  entryCardPressed: {
+    opacity: 0.75,
+  },
+  entryHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 4,
+  },
+  entryTitle: {
+    flex: 1,
+    minWidth: 0,
+    color: colors.navy,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  entryTitleSpacer: {
+    flex: 1,
+  },
+  entryDate: {
+    flexShrink: 0,
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '600',
+    textAlign: 'right',
+  },
+  entryPreview: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 18,
   },
   empty: {
     alignItems: 'center',

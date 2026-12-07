@@ -41,6 +41,8 @@ class AppFacts:
     entry_mentions: tuple[tuple[str, str], ...] = ()
     entry_tags: tuple[tuple[str, str], ...] = ()
     letters: tuple[tuple[str, str], ...] = ()
+    letter_release_dates: tuple[tuple[str, date], ...] = ()
+    letter_recipients: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         """Require immutable tuple containers for app-provided facts."""
@@ -50,6 +52,8 @@ class AppFacts:
             "entry_mentions",
             "entry_tags",
             "letters",
+            "letter_release_dates",
+            "letter_recipients",
         ):
             if not isinstance(getattr(self, field_name), tuple):
                 raise TypeError(f"{field_name} must be a tuple.")
@@ -57,6 +61,22 @@ class AppFacts:
             raise TypeError("death_triggered must be a bool.")
         if not isinstance(self.policy_frozen, bool):
             raise TypeError("policy_frozen must be a bool.")
+        if any(
+            not isinstance(entry_id, str)
+            or not entry_id
+            or not isinstance(release_date, date)
+            or isinstance(release_date, datetime)
+            for entry_id, release_date in self.letter_release_dates
+        ):
+            raise TypeError("letter_release_dates must contain entry IDs and dates.")
+        if any(
+            not isinstance(entry_id, str)
+            or not entry_id
+            or not isinstance(person, str)
+            or not person
+            for entry_id, person in self.letter_recipients
+        ):
+            raise TypeError("letter_recipients must contain entry IDs and person IDs.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,6 +261,19 @@ class PrologAccessBridge:
         for entry_id, title in app_facts.letters:
             terms.append(
                 f"letter({quote_prolog_atom(entry_id)}, {quote_prolog_atom(title)})."
+            )
+        for entry_id, release_date in app_facts.letter_release_dates:
+            if not isinstance(release_date, date) or isinstance(release_date, datetime):
+                raise ValueError("letter release dates must be calendar dates.")
+            terms.append(
+                "letter_release_date("
+                f"{quote_prolog_atom(entry_id)}, "
+                f"date({release_date.year},{release_date.month},{release_date.day}))."
+            )
+        for entry_id, person in app_facts.letter_recipients:
+            terms.append(
+                "letter_recipient("
+                f"{quote_prolog_atom(entry_id)}, {quote_prolog_atom(person.casefold())})."
             )
         return tuple(terms)
 

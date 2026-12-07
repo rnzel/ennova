@@ -13,10 +13,12 @@ export function askChat(
   token: string,
   question: string,
   conversationId: string | null,
+  ownerId?: string,
 ): Promise<ChatAnswer> {
   const body = {
     question,
     ...(role === 'owner' && conversationId ? { conversation_id: conversationId } : {}),
+    ...(role === 'beneficiary' && ownerId ? { owner_id: ownerId } : {}),
   }
   return apiRequest<ChatAnswer>(role === 'owner' ? '/owner/ask' : '/ask', {
     method: 'POST',

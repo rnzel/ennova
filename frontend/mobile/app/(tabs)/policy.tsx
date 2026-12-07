@@ -1,7 +1,4 @@
-// Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
-// Paradigm: Language design (UI generates policy-language source)
-
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { AppScreen } from '@/components/AppScreen'
 import { PageTitle } from '@/components/PageTitle'
@@ -10,600 +7,340 @@ import { PreviewNotice } from '@/components/PreviewNotice'
 import { useAppData } from '@/context/AppDataProvider'
 import { useAuth } from '@/context/AuthProvider'
 import { colors, spacing } from '@/constants/theme'
-import { isValidReleaseDate, toPolicyPersonId } from '@/services/policySource'
+import { ApiError, apiRequest, type BeneficiaryRecipient } from '@/services/api'
+import { buildPolicySource, type PolicyAccessLevel, type PolicySelector } from '@/services/policySource'
 
-type WritingMode = 'verbatim' | 'light_fix' | 'review'
-type SelectorType = 'tagged' | 'mentioning'
-type SeeMode = 'none' | 'allow' | 'deny'
-type ReadMode = 'none' | 'allow_summary' | 'allow_verbatim' | 'deny_summary' | 'deny_verbatim'
+type PermissionChoice = { value: PolicyAccessLevel; title: string; description: string }
 
-const templateSources = {
-  family: `protocol family:
-    may see existence of entries tagged "Family"
-    may read summary of entries tagged "Family"
-default writing mode: light_fix
-`,
-  letter: `release letter "A letter for another day" to amelia when date >= 2040-05-01
-trustee is marcus
-`,
-  custody: `transfer custody to marcus if trustee unavailable for 90 days
-default writing mode: review
-`,
-}
+const permissionChoices: PermissionChoice[] = [
+  { value: 'none', title: 'No access', description: 'This policy grants no access.' },
+  { value: 'existence', title: 'Existence', description: 'They can know whether matching entries exist and count them.' },
+  { value: 'summary', title: 'Summary', description: 'They can receive summaries of matching entries.' },
+  { value: 'full_access', title: 'Verbatim', description: 'They can read original text of matching entries, subject to restrictions.' },
+]
+
+const denyChoices: PermissionChoice[] = [
+  { value: 'none', title: 'No restriction', description: 'No extra deny rule.' },
+  { value: 'existence', title: 'Hide entries', description: 'Explicitly deny all access to matching entries.' },
+  { value: 'summary', title: 'Hide summaries', description: 'Explicitly deny summary and verbatim access.' },
+  { value: 'full_access', title: 'Hide original text', description: 'Deny verbatim access while allowing lower levels.' },
+]
 
 export default function PolicyScreen() {
-  const { accessToken } = useAuth()
+  const { accessToken, clearRejectedSession } = useAuth()
   const {
-    policy,
+    entries,
     requestPolicyConfirmation,
     policyFrozen,
     isPublishingPolicy,
     policyPublishOutcome,
     clearPolicyPublishOutcome,
   } = useAppData()
-  const [previousPolicy, setPreviousPolicy] = useState(policy)
-  const [draft, setDraft] = useState(policy)
-  const [generationError, setGenerationError] = useState('')
-  const [templateName, setTemplateName] = useState<'family' | 'letter' | 'custody'>('family')
-  const [protocol, setProtocol] = useState('family')
-  const [tag, setTag] = useState('Family')
-  const [person, setPerson] = useState('amelia')
-  const [letterTitle, setLetterTitle] = useState('A letter for another day')
-  const [releaseDate, setReleaseDate] = useState('2040-05-01')
-  const [writingMode, setWritingMode] = useState<WritingMode>('light_fix')
-  const [selectorType, setSelectorType] = useState<SelectorType>('tagged')
-  const [mentionedName, setMentionedName] = useState('amelia')
-  const [seeMode, setSeeMode] = useState<SeeMode>('allow')
-  const [readMode, setReadMode] = useState<ReadMode>('allow_summary')
-  const [releaseEnabled, setReleaseEnabled] = useState(true)
-  const [custodyEnabled, setCustodyEnabled] = useState(false)
-  const [custodyPerson, setCustodyPerson] = useState('marcus')
-  const [trusteeEnabled, setTrusteeEnabled] = useState(false)
-  const [trusteePerson, setTrusteePerson] = useState('marcus')
+  const [peopleState, setPeopleState] = useState<{
+    token: string
+    results: BeneficiaryRecipient[]
+    error: string
+  }>({ token: '', results: [], error: '' })
+  const people = peopleState.token === accessToken ? peopleState.results : []
+  const peopleLoading = Boolean(accessToken) && peopleState.token !== accessToken
+  const peopleError = peopleState.token === accessToken ? peopleState.error : ''
+  const [beneficiaryId, setBeneficiaryId] = useState('')
+  const [selectorKind, setSelectorKind] = useState<'all' | 'tag' | 'mentioning'>('all')
+  const [selectedTag, setSelectedTag] = useState('')
+  const [accessLevel, setAccessLevel] = useState<PolicyAccessLevel>('none')
+  const [deniedLevel, setDeniedLevel] = useState<PolicyAccessLevel>('none')
+  const [custodianId, setCustodianId] = useState('')
   const [unavailableDays, setUnavailableDays] = useState('90')
+  const [trusteeId, setTrusteeId] = useState('')
+  const [writingMode, setWritingMode] = useState<'verbatim' | 'light_fix' | 'review'>('light_fix')
+  const [advancedVisible, setAdvancedVisible] = useState(false)
+  const [generationError, setGenerationError] = useState('')
 
-  if (policy !== previousPolicy) {
-    setPreviousPolicy(policy)
-    setDraft(policy)
-  }
+  useEffect(() => {
+    if (!accessToken) return
+    let active = true
+    apiRequest<{ results: BeneficiaryRecipient[] }>('/auth/beneficiaries', { token: accessToken })
+      .then(({ results }) => {
+        if (!active) return
+        setPeopleState({ token: accessToken, results, error: '' })
+        setBeneficiaryId((current) => current || results[0]?.recipient_id || '')
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        clearRejectedSession(error)
+        setPeopleState({
+          token: accessToken,
+          results: [],
+          error: error instanceof ApiError ? error.message : 'Beneficiaries could not be loaded.',
+        })
+      })
+    return () => { active = false }
+  }, [accessToken, clearRejectedSession])
 
-  const applyTemplate = (name: 'family' | 'letter' | 'custody') => {
-    if (policyFrozen) return
-    setTemplateName(name)
-    setDraft(templateSources[name])
-    setGenerationError('')
-    clearPolicyPublishOutcome()
-  }
+  const availableTags = Array.from(new Set([
+    ...entries.flatMap((entry) => entry.topics ?? []).map((tag) => tag.trim()).filter(Boolean),
+    ...(entries.some((entry) => entry.kind === 'letter') ? ['Letters'] : []),
+  ])).sort((left, right) => left.localeCompare(right))
 
-  const generateDraft = () => {
-    if (policyFrozen) return
-    if (releaseEnabled && !isValidReleaseDate(releaseDate)) {
-      setGenerationError('Enter a real calendar date in YYYY-MM-DD format.')
-      return
+  const selector: PolicySelector = selectorKind === 'tag'
+    ? { kind: 'tag', value: selectedTag }
+    : selectorKind === 'mentioning'
+      ? { kind: 'mentioning', value: beneficiaryId }
+      : { kind: 'all' }
+
+  let generated: { source: string; error: string }
+  try {
+    generated = {
+      source: buildPolicySource({
+        beneficiaryId,
+        accessLevel,
+        deniedLevel,
+        selector,
+        custodianId,
+        unavailableDays,
+        trusteeId,
+        writingMode,
+      }),
+      error: '',
     }
-    setGenerationError('')
-    const safeProtocol = toPolicyPersonId(protocol, 'family')
-    const safePerson = toPolicyPersonId(person, 'amelia')
-    const safeMention = toPolicyPersonId(mentionedName, 'amelia')
-    const safeCustodyPerson = toPolicyPersonId(custodyPerson, 'marcus')
-    const safeTrusteePerson = toPolicyPersonId(trusteePerson, 'marcus')
-    const jsonTag = JSON.stringify(tag.trim() || 'Family')
-    const jsonTitle = JSON.stringify(letterTitle.trim() || 'A letter for another day')
-    const days = /^\d+$/.test(unavailableDays) ? unavailableDays : '90'
-    const selector =
-      selectorType === 'tagged'
-        ? `entries tagged ${jsonTag}`
-        : `entries mentioning ${safeMention}`
-    const lines = [`protocol ${safeProtocol}:`]
-    if (seeMode === 'allow') lines.push(`    may see existence of ${selector}`)
-    if (seeMode === 'deny') lines.push(`    may not see existence of ${selector}`)
-    if (readMode === 'allow_summary') lines.push(`    may read summary of ${selector}`)
-    if (readMode === 'allow_verbatim') lines.push(`    may read verbatim of ${selector}`)
-    if (readMode === 'deny_summary') lines.push(`    may not read summary of ${selector}`)
-    if (readMode === 'deny_verbatim') lines.push(`    may not read verbatim of ${selector}`)
-    if (releaseEnabled) {
-      lines.push(`release letter ${jsonTitle} to ${safePerson} when date >= ${releaseDate}`)
+  } catch (error) {
+    generated = {
+      source: '',
+      error: error instanceof Error ? error.message : 'Review the policy selections.',
     }
-    if (custodyEnabled) {
-      lines.push(`transfer custody to ${safeCustodyPerson} if trustee unavailable for ${days} days`)
-    }
-    if (trusteeEnabled) lines.push(`trustee is ${safeTrusteePerson}`)
-    lines.push(`default writing mode: ${writingMode}`)
-    const source = `${lines.join('\n')}\n`
-    setDraft(source)
-    clearPolicyPublishOutcome()
   }
 
-  const saveDraft = () => {
-    if (policyFrozen || isPublishingPolicy || !draft.trim()) return
-    requestPolicyConfirmation(draft, 'policy')
-  }
-
-  const outcomeMessage = policyPublishOutcome?.source === draft
+  const outcomeMessage = policyPublishOutcome?.source === generated.source
     ? policyPublishOutcome.mode === 'preview'
       ? 'Preview saved locally only. Sign in to send this policy to the backend.'
-      : 'Policy submitted successfully.'
+      : 'Policy saved successfully.'
     : ''
+
+  const select = (value: string, label: string, current: string, onChange: (next: string) => void) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: current === value, disabled: policyFrozen }}
+      disabled={policyFrozen}
+      onPress={() => { onChange(value); clearPolicyPublishOutcome(); setGenerationError('') }}
+      style={[styles.choice, current === value && styles.choiceSelected, policyFrozen && styles.disabled]}
+    >
+      <Text style={[styles.choiceText, current === value && styles.choiceTextSelected]}>{label}</Text>
+    </Pressable>
+  )
+
+  const choosePerson = (
+    label: string,
+    current: string,
+    onChange: (id: string) => void,
+    optional = false,
+  ) => (
+    <View style={styles.group}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <View style={styles.choiceRow}>
+        {optional ? select('', 'None', current, onChange) : null}
+        {people.map((person) => (
+          <Pressable
+            key={`${label}-${person.recipient_id}`}
+            accessibilityRole="button"
+            accessibilityState={{ selected: current === person.recipient_id, disabled: policyFrozen }}
+            disabled={policyFrozen}
+            onPress={() => { onChange(person.recipient_id); clearPolicyPublishOutcome(); setGenerationError('') }}
+            style={[styles.choice, current === person.recipient_id && styles.choiceSelected, policyFrozen && styles.disabled]}
+          >
+            <Text style={[styles.choiceText, current === person.recipient_id && styles.choiceTextSelected]}>{person.username}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  )
 
   return (
     <AppScreen>
       <PageTitle
         eyebrow="ACCESS CONTROL"
         title="Your access policy"
-        description={
-          accessToken
-            ? 'Build a complete policy source in ENNOVA policy language.'
-            : 'Preview a sample policy written in ENNOVA policy language.'
-        }
+        description="Choose who can access your records and what they can see."
       />
-      <PreviewNotice>
-        {accessToken
-          ? 'No active policy source is loaded because the app cannot read it. Publishing replaces the whole policy. Policy text is sent to the backend parser; the frontend does not create Prolog facts.'
-          : 'This sample policy is preview-only. Policy text is sent to the backend parser when an owner publishes; the frontend does not create Prolog facts.'}
-      </PreviewNotice>
+      {!accessToken ? <PreviewNotice>Preview only. Sign in to choose linked beneficiaries and publish a policy.</PreviewNotice> : null}
       {policyFrozen ? (
-        <View style={styles.frozenNotice} accessibilityRole="alert">
-          <Text style={styles.frozenTitle}>This policy is frozen</Text>
-          <Text style={styles.frozenText}>Editing is disabled because the backend has frozen the policy.</Text>
+        <View accessibilityRole="alert" style={styles.notice}>
+          <Text style={styles.noticeTitle}>Policy is frozen</Text>
+          <Text style={styles.help}>The backend has frozen this policy, so it can no longer be changed.</Text>
         </View>
       ) : null}
+
       <Panel>
-        <Text style={styles.sectionLabel}>POLICY BUILDER</Text>
-        <Text style={styles.panelTitle}>Templates</Text>
-        <View style={styles.templateRow}>
-          {(['family', 'letter', 'custody'] as const).map((name) => (
+        <Text style={styles.sectionTitle}>Beneficiary permissions</Text>
+        <Text style={styles.help}>Select a linked beneficiary. Their registered identity is used in the generated policy.</Text>
+        {peopleLoading ? <Text style={styles.help}>Loading beneficiaries…</Text> : null}
+        {peopleError ? <Text accessibilityRole="alert" style={styles.error}>{peopleError}</Text> : null}
+        {accessToken && !peopleLoading && !peopleError && people.length === 0 ? (
+          <Text style={styles.help}>Add and link beneficiaries from the Beneficiaries page before setting individual permissions.</Text>
+        ) : null}
+        {people.length ? choosePerson('Beneficiary', beneficiaryId, setBeneficiaryId) : null}
+
+        <Text style={styles.fieldLabel}>Entries they may access</Text>
+        <View style={styles.choiceRow}>
+          {select('all', 'All entries', selectorKind, (value) => setSelectorKind(value as 'all' | 'tag' | 'mentioning'))}
+          {select('tag', 'By tag', selectorKind, (value) => setSelectorKind(value as 'all' | 'tag' | 'mentioning'))}
+          {select('mentioning', 'Mentioning beneficiary', selectorKind, (value) => setSelectorKind(value as 'all' | 'tag' | 'mentioning'))}
+        </View>
+        {selectorKind === 'tag' ? (
+          availableTags.length ? (
+            <View style={styles.choiceRow}>
+              {availableTags.map((tag) => (
+                <Pressable
+                  key={tag}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: selectedTag === tag, disabled: policyFrozen }}
+                  disabled={policyFrozen}
+                  onPress={() => { setSelectedTag(tag); clearPolicyPublishOutcome(); setGenerationError('') }}
+                  style={[styles.choice, selectedTag === tag && styles.choiceSelected, policyFrozen && styles.disabled]}
+                >
+                  <Text style={[styles.choiceText, selectedTag === tag && styles.choiceTextSelected]}>{tag}</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : <Text style={styles.help}>No saved entry tags are available. Add a tag to an entry first.</Text>
+        ) : null}
+
+        <Text style={styles.fieldLabel}>Access level</Text>
+        <View style={styles.choiceColumn}>
+          {permissionChoices.map((choice) => (
             <Pressable
+              key={`allow-${choice.value}`}
               accessibilityRole="button"
-              accessibilityLabel={`Policy template: ${name}`}
-              accessibilityState={{ disabled: policyFrozen, selected: templateName === name }}
+              accessibilityState={{ selected: accessLevel === choice.value, disabled: policyFrozen }}
               disabled={policyFrozen}
-              key={name}
-              onPress={() => applyTemplate(name)}
-              style={[styles.template, templateName === name && styles.templateActive]}
+              onPress={() => { setAccessLevel(choice.value); clearPolicyPublishOutcome(); setGenerationError('') }}
+              style={[styles.permissionChoice, accessLevel === choice.value && styles.choiceSelected, policyFrozen && styles.disabled]}
             >
-              <Text style={styles.templateText}>{name}</Text>
+              <Text style={[styles.choiceText, accessLevel === choice.value && styles.choiceTextSelected]}>{choice.title}</Text>
+              <Text style={styles.help}>{choice.description}</Text>
             </Pressable>
           ))}
         </View>
 
-        <Text style={styles.fieldLabel}>Protocol name</Text>
-        <TextInput
-          accessibilityLabel="Protocol name"
-          autoCapitalize="none"
-          editable={!policyFrozen}
-          onChangeText={setProtocol}
-          placeholder="family"
-          style={styles.fieldInput}
-          value={protocol}
-        />
-        <Text style={styles.fieldLabel}>Entry tag</Text>
-        <TextInput
-          accessibilityLabel="Entry tag"
-          editable={!policyFrozen}
-          onChangeText={setTag}
-          placeholder="Family"
-          style={styles.fieldInput}
-          value={tag}
-        />
-        <Text style={styles.fieldLabel}>Selector type</Text>
-        <View style={styles.templateRow}>
-          {(['tagged', 'mentioning'] as const).map((selector) => (
+        <Text style={styles.fieldLabel}>Deny or restrict</Text>
+        <Text style={styles.help}>A deny rule overrides an allow rule at the same or lower access level.</Text>
+        <View style={styles.choiceColumn}>
+          {denyChoices.map((choice) => (
             <Pressable
+              key={`deny-${choice.value}`}
               accessibilityRole="button"
-              accessibilityLabel={`Selector type: ${selector}`}
-              accessibilityState={{ disabled: policyFrozen, selected: selectorType === selector }}
+              accessibilityState={{ selected: deniedLevel === choice.value, disabled: policyFrozen }}
               disabled={policyFrozen}
-              key={selector}
-              onPress={() => setSelectorType(selector)}
-              style={[styles.template, selectorType === selector && styles.templateActive]}
+              onPress={() => { setDeniedLevel(choice.value); clearPolicyPublishOutcome(); setGenerationError('') }}
+              style={[styles.permissionChoice, deniedLevel === choice.value && styles.choiceSelected, policyFrozen && styles.disabled]}
             >
-              <Text style={styles.templateText}>{selector}</Text>
+              <Text style={[styles.choiceText, deniedLevel === choice.value && styles.choiceTextSelected]}>{choice.title}</Text>
+              <Text style={styles.help}>{choice.description}</Text>
             </Pressable>
           ))}
         </View>
-        {selectorType === 'mentioning' ? (
-          <>
-            <Text style={styles.fieldLabel}>Mentioned identifier</Text>
-            <TextInput
-              accessibilityLabel="Mentioned identifier"
-              autoCapitalize="none"
-              editable={!policyFrozen}
-              onChangeText={setMentionedName}
-              placeholder="amelia"
-              style={styles.fieldInput}
-              value={mentionedName}
-            />
-          </>
-        ) : null}
-        <Text style={styles.fieldLabel}>Existence access</Text>
-        <View style={styles.templateRow}>
-          {(['none', 'allow', 'deny'] as const).map((mode) => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Existence access: ${mode === 'allow' ? 'may see' : mode === 'deny' ? 'may not see' : 'none'}`}
-              accessibilityState={{ disabled: policyFrozen, selected: seeMode === mode }}
-              disabled={policyFrozen}
-              key={mode}
-              onPress={() => setSeeMode(mode)}
-              style={[styles.template, seeMode === mode && styles.templateActive]}
-            >
-              <Text style={styles.templateText}>{mode === 'allow' ? 'may see' : mode === 'deny' ? 'may not see' : 'none'}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <Text style={styles.fieldLabel}>Read access</Text>
-        <View style={styles.templateRow}>
-          {([
-            ['none', 'none'],
-            ['allow_summary', 'may read summary'],
-            ['allow_verbatim', 'may read verbatim'],
-            ['deny_summary', 'deny summary'],
-            ['deny_verbatim', 'deny verbatim'],
-          ] as const).map(([mode, label]) => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Read access: ${label}`}
-              accessibilityState={{ disabled: policyFrozen, selected: readMode === mode }}
-              disabled={policyFrozen}
-              key={mode}
-              onPress={() => setReadMode(mode)}
-              style={[styles.template, readMode === mode && styles.templateActive]}
-            >
-              <Text style={styles.templateText}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <Text style={styles.fieldLabel}>Release letter</Text>
-        <View style={styles.templateRow}>
-          {([true, false] as const).map((enabled) => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${enabled ? 'Include' : 'Exclude'} letter release`}
-              accessibilityState={{ disabled: policyFrozen, selected: releaseEnabled === enabled }}
-              disabled={policyFrozen}
-              key={String(enabled)}
-              onPress={() => setReleaseEnabled(enabled)}
-              style={[styles.template, releaseEnabled === enabled && styles.templateActive]}
-            >
-              <Text style={styles.templateText}>{enabled ? 'include' : 'exclude'}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <Text style={styles.fieldLabel}>Recipient identifier</Text>
-        <TextInput
-          accessibilityLabel="Recipient identifier"
-          autoCapitalize="none"
-          editable={!policyFrozen}
-          onChangeText={setPerson}
-          placeholder="amelia"
-          style={styles.fieldInput}
-          value={person}
-        />
-        <Text style={styles.fieldLabel}>Letter title</Text>
-        <TextInput
-          accessibilityLabel="Letter title"
-          editable={!policyFrozen}
-          onChangeText={setLetterTitle}
-          style={styles.fieldInput}
-          value={letterTitle}
-        />
-        <Text style={styles.fieldLabel}>Release date</Text>
-        <TextInput
-          accessibilityLabel="Release date"
-          autoCapitalize="none"
-          editable={!policyFrozen}
-          onChangeText={(value) => {
-            setReleaseDate(value)
-            setGenerationError('')
-          }}
-          placeholder="2040-05-01"
-          style={styles.fieldInput}
-          value={releaseDate}
-        />
-        {generationError ? (
-          <Text accessibilityRole="alert" style={styles.errorText}>
-            {generationError}
-          </Text>
-        ) : null}
-        <Text style={styles.fieldLabel}>Custody transfer</Text>
-        <View style={styles.templateRow}>
-          {([true, false] as const).map((enabled) => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${enabled ? 'Include' : 'Exclude'} custody transfer`}
-              accessibilityState={{ disabled: policyFrozen, selected: custodyEnabled === enabled }}
-              disabled={policyFrozen}
-              key={String(enabled)}
-              onPress={() => setCustodyEnabled(enabled)}
-              style={[styles.template, custodyEnabled === enabled && styles.templateActive]}
-            >
-              <Text style={styles.templateText}>{enabled ? 'include' : 'exclude'}</Text>
-            </Pressable>
-          ))}
-        </View>
-        {custodyEnabled ? (
-          <>
-            <Text style={styles.fieldLabel}>Custody recipient</Text>
-            <TextInput
-              accessibilityLabel="Custody recipient"
-              autoCapitalize="none"
-              editable={!policyFrozen}
-              onChangeText={setCustodyPerson}
-              placeholder="marcus"
-              style={styles.fieldInput}
-              value={custodyPerson}
-            />
-            <Text style={styles.fieldLabel}>Unavailable days</Text>
+      </Panel>
+
+      <Panel>
+        <Text style={styles.sectionTitle}>Custodian or trustee</Text>
+        <Text style={styles.help}>Custody records the configured unavailability threshold. It does not prove death or grant reading access.</Text>
+        {people.length ? choosePerson('Custodian', custodianId, setCustodianId, true) : null}
+        {custodianId ? (
+          <View style={styles.daysRow}>
+            <Text style={styles.fieldLabel}>Unavailable for (days)</Text>
             <TextInput
               accessibilityLabel="Unavailable days"
               editable={!policyFrozen}
               keyboardType="number-pad"
-              onChangeText={setUnavailableDays}
-              placeholder="90"
-              style={styles.fieldInput}
+              onChangeText={(value) => { setUnavailableDays(value); clearPolicyPublishOutcome(); setGenerationError('') }}
+              style={styles.daysInput}
               value={unavailableDays}
             />
-          </>
+          </View>
         ) : null}
-        <Text style={styles.fieldLabel}>Optional trustee</Text>
-        <View style={styles.templateRow}>
-          {([true, false] as const).map((enabled) => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${enabled ? 'Include' : 'Exclude'} optional trustee`}
-              accessibilityState={{ disabled: policyFrozen, selected: trusteeEnabled === enabled }}
-              disabled={policyFrozen}
-              key={String(enabled)}
-              onPress={() => setTrusteeEnabled(enabled)}
-              style={[styles.template, trusteeEnabled === enabled && styles.templateActive]}
-            >
-              <Text style={styles.templateText}>{enabled ? 'include' : 'exclude'}</Text>
-            </Pressable>
-          ))}
-        </View>
-        {trusteeEnabled ? (
-          <>
-            <Text style={styles.fieldLabel}>Trustee identifier</Text>
-            <TextInput
-              accessibilityLabel="Trustee identifier"
-              autoCapitalize="none"
-              editable={!policyFrozen}
-              onChangeText={setTrusteePerson}
-              placeholder="marcus"
-              style={styles.fieldInput}
-              value={trusteePerson}
-            />
-          </>
-        ) : null}
-        <Text style={styles.fieldLabel}>Default writing mode</Text>
-        <View style={styles.templateRow}>
-          {(['verbatim', 'light_fix', 'review'] as const).map((mode) => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Default writing mode: ${mode}`}
-              accessibilityState={{ disabled: policyFrozen, selected: writingMode === mode }}
-              disabled={policyFrozen}
-              key={mode}
-              onPress={() => setWritingMode(mode)}
-              style={[styles.template, writingMode === mode && styles.templateActive]}
-            >
-              <Text style={styles.templateText}>{mode}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Generate policy text"
-          accessibilityState={{ disabled: policyFrozen }}
-          disabled={policyFrozen}
-          onPress={generateDraft}
-          style={[styles.generateButton, policyFrozen && styles.disabledButton]}
-        >
-          <Text style={styles.saveText}>Generate policy text</Text>
-        </Pressable>
-        <Text style={styles.previewTitle}>Plain-language preview</Text>
-        <Text style={styles.previewText}>
-          {`Protocol ${protocol || 'family'} uses ${seeMode === 'none' ? 'no existence rule' : seeMode === 'allow' ? 'may see' : 'may not see'} and ${readMode === 'none' ? 'no read rule' : readMode.replace('_', ' ')} for ${selectorType === 'tagged' ? `entries tagged ${tag || 'Family'}` : `entries mentioning ${mentionedName || 'amelia'}`}.\n${releaseEnabled ? `Release ${letterTitle || 'A letter for another day'} to ${person || 'amelia'} on or after ${releaseDate}.` : 'No letter release statement.'}\n${custodyEnabled ? `Transfer custody to ${custodyPerson || 'marcus'} after ${unavailableDays || '90'} unavailable trustee days.` : 'No custody transfer statement.'}\n${trusteeEnabled ? `Trustee: ${trusteePerson || 'marcus'}.` : 'No trustee statement.'}\nThe default writing mode is ${writingMode}.`}
-        </Text>
+        {people.length ? choosePerson('Optional trustee', trusteeId, setTrusteeId, true) : null}
+        <Text style={styles.help}>A trustee receives no access unless a separate permission allows it.</Text>
       </Panel>
+
       <Panel>
-        <Text style={styles.sectionLabel}>POLICY SOURCE</Text>
-        <Text style={styles.panelTitle}>Policy draft</Text>
-        {!draft.trim() ? (
-          <Text style={styles.previewText}>
-            Generate policy text or enter a policy-language source before reviewing a replacement.
-          </Text>
-        ) : null}
-        <TextInput
-          accessibilityLabel="Policy source"
-          autoCapitalize="none"
-          multiline
-          onChangeText={(text) => {
-            setDraft(text)
-            clearPolicyPublishOutcome()
-          }}
-          editable={!policyFrozen}
-          spellCheck={false}
-          style={styles.editor}
-          textAlignVertical="top"
-          value={draft}
-        />
+        <Text style={styles.sectionTitle}>Default writing mode</Text>
+        <Text style={styles.help}>Choose how new writing is processed. Your original entry remains preserved.</Text>
+        <View style={styles.choiceColumn}>
+          {([
+            ['verbatim', 'Verbatim', 'Keep the text exactly as written.'],
+            ['light_fix', 'Light Fix', 'Apply light corrections while preserving the original.'],
+            ['review', 'Review', 'Show suggested edits for you to approve or reject.'],
+          ] as const).map(([value, title, description]) => (
+            <Pressable
+              key={value}
+              accessibilityRole="button"
+              accessibilityState={{ selected: writingMode === value, disabled: policyFrozen }}
+              disabled={policyFrozen}
+              onPress={() => { setWritingMode(value); clearPolicyPublishOutcome(); setGenerationError('') }}
+              style={[styles.permissionChoice, writingMode === value && styles.choiceSelected, policyFrozen && styles.disabled]}
+            >
+              <Text style={[styles.choiceText, writingMode === value && styles.choiceTextSelected]}>{title}</Text>
+              <Text style={styles.help}>{description}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </Panel>
+
+      <Panel>
+        <Text style={styles.sectionTitle}>Review policy</Text>
+        <Text style={styles.help}>The backend validates this generated policy before replacing the active one. Individual letters keep their own release date in the Letter Composer.</Text>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Review policy replacement"
-          accessibilityState={{ disabled: policyFrozen || isPublishingPolicy || !draft.trim() }}
-          disabled={policyFrozen || isPublishingPolicy || !draft.trim()}
-          style={[styles.saveButton, (policyFrozen || isPublishingPolicy || !draft.trim()) && styles.disabledButton]}
-          onPress={saveDraft}
+          accessibilityState={{ selected: advancedVisible }}
+          onPress={() => setAdvancedVisible((value) => !value)}
+          style={styles.advancedToggle}
         >
-          <Text style={styles.saveText}>Review policy replacement</Text>
+          <Text style={styles.advancedText}>{advancedVisible ? 'Hide' : 'Show'} advanced policy language</Text>
         </Pressable>
-        {outcomeMessage ? (
-          <Text style={styles.savedText} accessibilityRole="status">{outcomeMessage}</Text>
-        ) : null}
+        {advancedVisible ? <Text selectable style={styles.source}>{generated.source || 'Choose a beneficiary before granting or restricting access.'}</Text> : null}
+        {generationError || generated.error ? <Text accessibilityRole="alert" style={styles.error}>{generationError || generated.error}</Text> : null}
+        {outcomeMessage ? <Text accessibilityRole="status" style={styles.success}>{outcomeMessage}</Text> : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Review and publish policy"
+          accessibilityState={{ disabled: policyFrozen || isPublishingPolicy || Boolean(generated.error) }}
+          disabled={policyFrozen || isPublishingPolicy || Boolean(generated.error)}
+          onPress={() => {
+            setGenerationError('')
+            clearPolicyPublishOutcome()
+            requestPolicyConfirmation(generated.source)
+          }}
+          style={[styles.publishButton, (policyFrozen || isPublishingPolicy || Boolean(generated.error)) && styles.disabledButton]}
+        >
+          <Text style={styles.publishText}>{isPublishingPolicy ? 'Submitting…' : 'Review policy replacement'}</Text>
+        </Pressable>
       </Panel>
-      <View style={styles.concepts}>
-        <Concept number="01" title="May see" description="Allows someone to know an entry exists." />
-        <Concept number="02" title="May read" description="Defines whether a summary or content can be read." />
-        <Concept number="03" title="Release letter" description="Sets a recipient and date condition for a letter." />
-      </View>
     </AppScreen>
   )
 }
 
-function Concept({ number, title, description }: { number: string; title: string; description: string }) {
-  return (
-    <Panel>
-      <Text style={styles.conceptNumber}>{number}</Text>
-      <Text style={styles.conceptTitle}>{title}</Text>
-      <Text style={styles.conceptDescription}>{description}</Text>
-    </Panel>
-  )
-}
-
 const styles = StyleSheet.create({
-  frozenNotice: {
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#E6B7B7',
-    borderRadius: 11,
-    backgroundColor: '#FFF5F5',
-  },
-  frozenTitle: {
-    color: '#8A3434',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  frozenText: {
-    marginTop: 4,
-    color: '#8A3434',
-    fontSize: 11,
-    lineHeight: 16,
-  },
-  templateRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  template: {
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: 11,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 999,
-    backgroundColor: colors.surface,
-  },
-  templateActive: {
-    borderColor: colors.teal,
-    backgroundColor: colors.cyan,
-  },
-  templateText: {
-    color: colors.navy,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  fieldLabel: {
-    marginTop: 10,
-    marginBottom: 5,
-    color: colors.ink,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  fieldInput: {
-    minHeight: 44,
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 10,
-    color: colors.ink,
-    backgroundColor: colors.surface,
-    fontSize: 13,
-  },
-  generateButton: {
-    alignItems: 'center',
-    minHeight: 44,
-    justifyContent: 'center',
-    marginTop: 12,
-    paddingVertical: 12,
-    borderRadius: 11,
-    backgroundColor: colors.cyan,
-  },
-  previewTitle: {
-    marginTop: 12,
-    color: colors.navy,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  previewText: {
-    marginTop: 5,
-    color: colors.muted,
-    fontSize: 11,
-    lineHeight: 17,
-  },
-  sectionLabel: {
-    color: colors.teal,
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 1.1,
-  },
-  panelTitle: {
-    color: colors.navy,
-    fontSize: 17,
-    fontWeight: '700',
-  },
-  editor: {
-    minHeight: 230,
-    padding: 14,
-    borderRadius: 12,
-    color: '#D7F0F1',
-    backgroundColor: '#092F4A',
-    fontFamily: 'monospace',
-    fontSize: 12,
-    lineHeight: 20,
-  },
-  saveButton: {
-    alignItems: 'center',
-    minHeight: 44,
-    justifyContent: 'center',
-    borderRadius: 11,
-    backgroundColor: colors.cyan,
-  },
-  saveText: {
-    color: colors.navy,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  savedText: {
-    color: colors.successInk,
-    fontSize: 11,
-  },
-  errorText: {
-    marginTop: 8,
-    color: '#8A3434',
-    fontSize: 11,
-    lineHeight: 16,
-  },
-  disabledButton: {
-    opacity: 0.5,
-  },
-  concepts: {
-    gap: spacing.sm,
-  },
-  conceptNumber: {
-    color: colors.teal,
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  conceptTitle: {
-    marginTop: 4,
-    color: colors.navy,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  conceptDescription: {
-    color: colors.muted,
-    fontSize: 11,
-    lineHeight: 17,
-  },
+  notice: { gap: 4, padding: spacing.md, borderWidth: 1, borderColor: colors.warningInk, borderRadius: 12, backgroundColor: colors.warning },
+  noticeTitle: { color: colors.warningInk, fontWeight: '800', fontSize: 13 },
+  sectionTitle: { color: colors.navy, fontSize: 16, fontWeight: '800' },
+  group: { gap: spacing.xs },
+  fieldLabel: { marginTop: spacing.sm, color: colors.ink, fontSize: 12, fontWeight: '700' },
+  help: { color: colors.muted, fontSize: 11, lineHeight: 16 },
+  error: { color: colors.danger, fontSize: 12, lineHeight: 17 },
+  success: { color: colors.successInk, fontSize: 12, fontWeight: '700' },
+  choiceRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  choiceColumn: { gap: spacing.xs },
+  choice: { minHeight: 40, justifyContent: 'center', paddingHorizontal: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.surface },
+  choiceSelected: { borderColor: colors.teal, backgroundColor: colors.cyan },
+  choiceText: { color: colors.ink, fontSize: 11, fontWeight: '700' },
+  choiceTextSelected: { color: colors.teal },
+  permissionChoice: { gap: 3, padding: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.surface },
+  daysRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  daysInput: { minWidth: 88, minHeight: 40, paddingHorizontal: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: 10, color: colors.ink, textAlign: 'center' },
+  advancedToggle: { minHeight: 42, justifyContent: 'center' },
+  advancedText: { color: colors.teal, fontSize: 12, fontWeight: '700' },
+  source: { padding: spacing.sm, borderRadius: 10, backgroundColor: colors.neutral, color: colors.ink, fontFamily: 'monospace', fontSize: 11, lineHeight: 17 },
+  publishButton: { minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: colors.teal },
+  publishText: { color: colors.surface, fontSize: 12, fontWeight: '800' },
+  disabled: { opacity: 0.55 },
+  disabledButton: { opacity: 0.55 },
 })

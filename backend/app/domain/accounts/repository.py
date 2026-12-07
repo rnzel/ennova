@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 from threading import RLock
 
 from app.errors import ConflictError, InvalidBeneficiaryError
@@ -26,6 +27,10 @@ class UserRepository(ABC):
         """Find an account by its opaque account identifier."""
 
     @abstractmethod
+    def update_password(self, account_id: str, password_hash: str) -> None:
+        """Replace the stored password hash for one account."""
+
+    @abstractmethod
     def get_by_person_id(self, owner_id: str, person_id: str) -> UserAccount | None:
         """Find an account already registered for an owner/person pair."""
 
@@ -34,7 +39,7 @@ class UserRepository(ABC):
         """Return accounts registered under one owner."""
 
     @abstractmethod
-    def add_invitation(self, invitation: Invitation) -> None:
+    def add_invitation(self, invitation: Invitation, *, now: datetime | None = None) -> None:
         """Store an invitation."""
 
     @abstractmethod
@@ -49,6 +54,25 @@ class UserRepository(ABC):
     def mark_invitation_used(self, invitation: Invitation) -> None:
         """Mark one stored invitation as redeemed."""
 
+    def search_accounts(self, query: str, exclude_account_id: str, limit: int) -> tuple[UserAccount, ...]:
+        """Return bounded account matches; callers must authenticate and normalize."""
+        raise NotImplementedError
+
+    def invitation_for_account(self, invitation_id: str, account_id: str, *, now, accept: bool) -> Invitation:
+        """Accept or decline an invitation addressed to this account."""
+        raise NotImplementedError
+
+    def list_relationships_for_account(self, account_id: str):
+        """List accepted beneficiary links for an account."""
+        return ()
+
+    def list_relationships_for_owner(self, owner_id: str):
+        """List accepted beneficiary links owned by an account."""
+        return ()
+
+    def invitations_for_account(self, account_id: str) -> tuple[Invitation, ...]:
+        return ()
+
 
 class InMemoryUserRepository(UserRepository):
     """Small append-only account and invitation repository for domain tests."""
@@ -60,6 +84,7 @@ class InMemoryUserRepository(UserRepository):
         self._owner_people: dict[tuple[str, str], UserAccount] = {}
         self._emails: dict[str, UserAccount] = {}
         self._invitations: list[Invitation] = []
+        self._relationships = []
         self._lock = RLock()
 
     def add_user(self, account: UserAccount, invitation: Invitation | None = None) -> None:
@@ -87,16 +112,52 @@ class InMemoryUserRepository(UserRepository):
                 current = self._invitations[invitation_index]
                 self._invitations[invitation_index] = Invitation(
                     current.code_hash, current.owner_id, current.person_id,
-                    current.expires_at, used=True,
+                    current.expires_at, used=True, target_account_id=current.target_account_id,
+                    relationship=current.relationship, status="accepted",
                 )
 
     def get_by_username(self, username: str) -> UserAccount | None:
         """Find an account by normalized username."""
         return self._usernames.get(username)
 
+    def search_accounts(self, query: str, exclude_account_id: str, limit: int) -> tuple[UserAccount, ...]:
+        return tuple(sorted((a for a in self._accounts.values() if a.account_id != exclude_account_id and query in a.username), key=lambda a: a.username)[:limit])
+
+    def list_relationships_for_account(self, account_id: str):
+        return tuple(r for r in self._relationships if r.account_id == account_id)
+
+    def list_relationships_for_owner(self, owner_id: str):
+        return tuple(r for r in self._relationships if r.owner_id == owner_id)
+
+    def invitation_for_account(self, invitation_id: str, account_id: str, *, now, accept: bool) -> Invitation:
+        from dataclasses import replace
+        from .models import BeneficiaryRelationship
+        with self._lock:
+            for i, current in enumerate(self._invitations):
+                if current.code_hash != invitation_id or current.target_account_id != account_id or current.status != "pending" or current.expires_at <= now:
+                    continue
+                updated = replace(current, used=True, status="accepted" if accept else "declined")
+                self._invitations[i] = updated
+                if accept:
+                    self._relationships.append(BeneficiaryRelationship(current.owner_id, account_id, current.person_id, current.relationship or "", now))
+                return updated
+        raise ValueError("invitation unavailable")
+
     def get_by_account_id(self, account_id: str) -> UserAccount | None:
         """Find an account by opaque account identifier."""
         return self._accounts.get(account_id)
+
+    def update_password(self, account_id: str, password_hash: str) -> None:
+        from dataclasses import replace
+
+        with self._lock:
+            account = self._accounts.get(account_id)
+            if account is None:
+                raise ValueError("account not found")
+            updated = replace(account, password_hash=password_hash)
+            self._accounts[account_id] = updated
+            self._usernames[updated.username] = updated
+            self._owner_people[(updated.owner_id, updated.person_id)] = updated
 
     def get_by_person_id(self, owner_id: str, person_id: str) -> UserAccount | None:
         """Find an account by owner and casefolded person identity."""
@@ -115,9 +176,19 @@ class InMemoryUserRepository(UserRepository):
                 return invitation
         return None
 
-    def add_invitation(self, invitation: Invitation) -> None:
+    def add_invitation(self, invitation: Invitation, *, now: datetime | None = None) -> None:
         """Append an invitation record."""
-        self._invitations.append(invitation)
+        now = now or datetime.now(timezone.utc)
+        with self._lock:
+            if invitation.target_account_id is not None and any(
+                current.owner_id == invitation.owner_id
+                and current.target_account_id == invitation.target_account_id
+                and current.status == "pending"
+                and current.expires_at > now
+                for current in self._invitations
+            ):
+                raise ValueError("invitation already pending")
+            self._invitations.append(invitation)
 
     def list_invitations(self, owner_id: str) -> tuple[Invitation, ...]:
         """Return all invitations for an owner."""
@@ -126,6 +197,9 @@ class InMemoryUserRepository(UserRepository):
             for invitation in self._invitations
             if invitation.owner_id == owner_id
         )
+
+    def invitations_for_account(self, account_id: str) -> tuple[Invitation, ...]:
+        return tuple(i for i in self._invitations if i.target_account_id == account_id)
 
     def mark_invitation_used(self, invitation: Invitation) -> None:
         """Replace one invitation with its single-use redeemed state."""
@@ -137,6 +211,9 @@ class InMemoryUserRepository(UserRepository):
                     current.person_id,
                     current.expires_at,
                     used=True,
+                    target_account_id=current.target_account_id,
+                    relationship=current.relationship,
+                    status="accepted",
                 )
                 return
         raise ValueError("invitation not found")

@@ -51,7 +51,6 @@ from app.policy import (
     LetterStatusRequest,
     Policy,
     PrologAccessBridge,
-    ReleaseLetter,
     parse,
 )
 from app.services.diary_service import DiaryService
@@ -152,12 +151,7 @@ class GroundedQAService:
             for record in records
             if isinstance(record.entry, LetterEntry)
         )
-        policy_titles = tuple(
-            statement.title
-            for statement in policy.statements
-            if isinstance(statement, ReleaseLetter)
-        )
-        letter_titles = tuple(dict.fromkeys(entry_titles + policy_titles))
+        letter_titles = tuple(dict.fromkeys(entry_titles))
         status_requests = tuple(
             LetterStatusRequest(asker, title, today) for title in letter_titles
         )
@@ -175,7 +169,7 @@ class GroundedQAService:
             records, letter_titles, batch
         )
         release_dates = self._matching_release_dates(
-            policy, asker, today, statuses
+            records, today, statuses
         )
 
         permitted_count = sum(
@@ -283,30 +277,20 @@ class GroundedQAService:
 
     @staticmethod
     def _matching_release_dates(
-        policy: Policy,
-        asker: str,
+        records: tuple[StoredEntry, ...],
         today: date,
         statuses: Mapping[str, LetterStatus],
     ) -> dict[str, date]:
-        """Select a policy date only after Prolog reports a matching future rule."""
-        rules: dict[str, list[date]] = {}
-        for statement in policy.statements:
-            if (
-                isinstance(statement, ReleaseLetter)
-                and statement.person.casefold() == asker.casefold()
-            ):
-                rules.setdefault(statement.title, []).append(statement.release_date)
+        """Return the stored letter date only after Prolog confirms authorization."""
         result: dict[str, date] = {}
-        for title, status in statuses.items():
-            if status != "not_yet":
+        for record in records:
+            if not isinstance(record.entry, LetterEntry):
                 continue
-            future_dates = tuple(
-                release_date
-                for release_date in rules.get(title, ())
-                if release_date > today
-            )
-            if future_dates:
-                result[title] = min(future_dates)
+            if (
+                statuses.get(record.entry.title) == "not_yet"
+                and record.entry.release_date > today
+            ):
+                result[record.entry.title] = record.entry.release_date
         return result
 
     @staticmethod

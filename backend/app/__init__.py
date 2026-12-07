@@ -32,8 +32,9 @@ from app.services.grounded_qa import GroundedQAService
 from app.services.owner_grounded_qa import OwnerGroundedQAService
 from app.infrastructure.sql_persistence import (
     SQLAlchemyApiState, SQLAlchemyEntryRepository, SQLAlchemyOwnerConversationStore,
-    SQLAlchemySummaryStore,
+    SQLAlchemySummaryStore, SQLAlchemyDerivedVersionRepository, SQLAlchemyPendingReviewRepository,
 )
+from app.services.writing_service import WritingService
 from app.routes import (
     ask_bp,
     auth_bp,
@@ -66,6 +67,8 @@ def create_app(
     if app.config.get("TESTING") and not app.config.get("SQLALCHEMY_DATABASE_URI"):
         app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite://"
     app.config["MAX_CONTENT_LENGTH"] = BaseConfig.MAX_CONTENT_LENGTH
+    # Flask-Limiter supplies Retry-After and rate-limit reset metadata on 429s.
+    app.config.setdefault("RATELIMIT_HEADERS_ENABLED", True)
 
     database_uri = app.config.get("SQLALCHEMY_DATABASE_URI")
     if not config_overrides and not database_uri:
@@ -85,6 +88,15 @@ def create_app(
         }
 
     db.init_app(app)
+    if app.config.get("TESTING") and str(app.config.get("SQLALCHEMY_DATABASE_URI", "")).startswith("sqlite"):
+        from sqlalchemy import event
+        with app.app_context():
+            sqlite_engine = db.engine
+        @event.listens_for(sqlite_engine, "connect")
+        def _enable_sqlite_foreign_keys(connection, _record):
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
     migrate.init_app(app, db)
     limiter.init_app(app)
 
@@ -98,12 +110,16 @@ def create_app(
         jwt_secret=app.config.get("JWT_SECRET_KEY"),
     )
     diary_service = DiaryService(entry_repository)
+    derived_repository = SQLAlchemyDerivedVersionRepository()
+    pending_review_repository = SQLAlchemyPendingReviewRepository()
     summary_store = summary_store or (SQLAlchemySummaryStore() if durable else InMemorySummaryStore())
     if model_client is None:
         try:
             model_client = create_model_client()
         except EnnovaError:
             model_client = None
+    writing_service = WritingService(diary_service, model_client, derived_repository,
+                                     app_clock, pending_review_repository)
     app_summarizer = summarizer or (
         ModelSummarizer(model_client) if model_client is not None else FakeSummarizer()
     )
@@ -120,10 +136,20 @@ def create_app(
         return app_clock().astimezone(app_timezone).date()
 
     def facts(owner_id):
+        auth_repository = auth_service._repository
+        person_ids = {
+            account.account_id: account.person_id
+            for account in auth_repository.list_for_owner(owner_id)
+        }
+        person_ids.update({
+            relationship.account_id: relationship.person_id
+            for relationship in auth_repository.list_relationships_for_owner(owner_id)
+        })
         return build_app_facts(
             owner_id,
             diary_service.list_entries(owner_id),
             auth_service.registered_person_ids(owner_id),
+            account_person_ids=tuple(person_ids.items()),
             death_triggered=api_state.is_triggered(owner_id),
             policy_frozen=api_state.is_triggered(owner_id),
         )
@@ -132,6 +158,9 @@ def create_app(
         {
             "auth_service": auth_service,
             "diary_service": diary_service,
+            "writing_service": writing_service,
+            "derived_version_repository": derived_repository,
+            "pending_review_repository": pending_review_repository,
             "api_state": api_state,
             "audit_record": AuditRecord,
             "clock": app_clock,
@@ -173,6 +202,7 @@ def create_app(
             status = (
                 401 if error.code == "authentication_error"
                 else 409 if error.code == "conflict"
+                else 503 if error.code == "ai_service_unavailable"
                 else 400
             )
             return jsonify(response), status

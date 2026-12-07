@@ -2,10 +2,11 @@ import { Link } from 'expo-router'
 import { SymbolView } from 'expo-symbols'
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { AppScreen } from '@/components/AppScreen'
+import { MemoryRow } from '@/components/MemoryRow'
+import { WriteEntryButton } from '@/components/WriteEntryButton'
 import { useAppData } from '@/context/AppDataProvider'
 import { useAuth } from '@/context/AuthProvider'
 import { colors, minimumTouchTarget, spacing } from '@/constants/theme'
-import type { DiaryEntry } from '@/types'
 
 export default function HomeScreen() {
   const { width, height } = useWindowDimensions()
@@ -15,6 +16,10 @@ export default function HomeScreen() {
   const apiEntries = entries.filter((entry) => entry.source === 'api')
   const previewEntries = entries.filter((entry) => entry.source !== 'api')
   const visibleEntries = accessToken ? apiEntries : previewEntries
+  const recentEntries = [...visibleEntries]
+    .filter((entry) => entry.kind !== 'letter')
+    .sort((left, right) => entryTimestamp(right) - entryTimestamp(left))
+    .slice(0, 3)
   const dashboardLoading = entriesLoading || (
     Boolean(accessToken) && !entriesError && entries.length > 0 && apiEntries.length === 0
   )
@@ -28,12 +33,16 @@ export default function HomeScreen() {
             <Pressable
               accessibilityRole="link"
               accessibilityLabel="Open profile and settings"
-              style={({ pressed }) => [styles.profileButton, pressed && styles.profilePressed]}
+              style={({ pressed }) => [styles.profileMark, pressed && styles.profilePressed]}
             >
               <SymbolView
                 name={{ ios: 'person.crop.circle.fill', android: 'account_circle', web: 'account_circle' }}
                 tintColor={colors.teal}
-                size={25}
+                size={35}
+                style={{
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
               />
             </Pressable>
           </Link>
@@ -50,8 +59,8 @@ export default function HomeScreen() {
               <SymbolView
                 name={{ ios: 'lock.shield.fill', android: 'verified_user', web: 'verified_user' }}
                 tintColor={colors.teal}
-                size={22}
-              />
+                size={22} style={{ alignItems: 'center', justifyContent: 'center' }} />
+
               <Text style={styles.vaultLabel}>Memory Vault</Text>
             </View>
             <View style={styles.vaultSummary}>
@@ -61,21 +70,7 @@ export default function HomeScreen() {
               <Text style={styles.entryCountLabel}>entries</Text>
             </View>
           </View>
-          {(!accessToken || accountRole === 'owner') ? <Link href="/entries/new" asChild>
-            <Pressable
-              accessibilityRole="link"
-              accessibilityLabel="Write a diary entry"
-              style={({ pressed }) => [styles.vaultWriteButton, pressed && styles.vaultWritePressed]}
-            >
-              <SymbolView
-                name={{ ios: 'square.and.pencil', android: 'edit_note', web: 'edit_note' }}
-                tintColor={colors.teal}
-                size={30}
-                alignSelf="center"
-              />
-              <Text style={styles.vaultWriteText}>Write Diary</Text>
-            </Pressable>
-          </Link> : null}
+          {(!accessToken || accountRole === 'owner') ? <WriteEntryButton variant="home" /> : null}
         </View>
       </View>
 
@@ -96,7 +91,7 @@ export default function HomeScreen() {
 
         {accountRole === 'beneficiary' ? (
           <View style={styles.stateBox}>
-            <Text style={styles.stateTitle}>Explore shared memories</Text>
+            <Text style={styles.stateTitle}>Explore permitted memories</Text>
             <Text style={styles.stateDescription}>
               The owner’s policy controls which records can be used in answers.
             </Text>
@@ -120,13 +115,19 @@ export default function HomeScreen() {
               <Text style={styles.retryText}>Try again</Text>
             </Pressable>
           </View>
-        ) : visibleEntries.length === 0 ? (
+        ) : recentEntries.length === 0 ? (
           <View style={styles.stateBox}>
-            <Text style={styles.stateTitle}>Your archive is ready</Text>
-            <Text style={styles.stateDescription}>Write your first memory to see it here.</Text>
+            <Text style={styles.stateTitle}>
+              {visibleEntries.length === 0 ? 'Your archive is ready' : 'No diary entries yet'}
+            </Text>
+            <Text style={styles.stateDescription}>
+              {visibleEntries.length === 0
+                ? 'Write your first memory to see it here.'
+                : 'Your diary entries will appear here.'}
+            </Text>
           </View>
         ) : (
-          visibleEntries.slice(0, 3).map((entry) => (
+          recentEntries.map((entry) => (
             <MemoryRow entry={entry} key={entry.id} />
           ))
         )}
@@ -136,25 +137,9 @@ export default function HomeScreen() {
   )
 }
 
-function MemoryRow({ entry }: { entry: DiaryEntry }) {
-  return (
-    <Link href={{ pathname: '/entries/[id]', params: { id: entry.id } }} asChild>
-      <Pressable
-        accessibilityRole="link"
-        accessibilityLabel={`${entry.title}, ${entry.date}`}
-        style={({ pressed }) => [
-          styles.memoryRow,
-          pressed && styles.memoryPressed,
-        ]}
-      >
-        <View style={styles.memoryCopy}>
-          <View style={styles.memoryTopRule} />
-          <Text numberOfLines={1} style={styles.memoryTitle}>{entry.title}</Text>
-          <Text numberOfLines={1} style={styles.memoryDate}>{entry.date}</Text>
-        </View>
-      </Pressable>
-    </Link>
-  )
+function entryTimestamp(entry: { createdAt?: string; date: string }) {
+  const timestamp = Date.parse(entry.createdAt ?? entry.date)
+  return Number.isNaN(timestamp) ? 0 : timestamp
 }
 
 const styles = StyleSheet.create({
@@ -176,19 +161,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: -0.5,
   },
-  profileButton: {
-    width: minimumTouchTarget,
-    height: minimumTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: minimumTouchTarget / 2,
-    backgroundColor: colors.cyan,
-  },
-  profilePressed: {
-    opacity: 0.75,
-  },
   greetingDescription: {
     marginTop: 4,
     color: colors.muted,
@@ -201,14 +173,17 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   profileMark: {
-    width: 40,
-    height: 40,
+    width: minimumTouchTarget,
+    height: minimumTouchTarget,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 20,
+    borderRadius: minimumTouchTarget / 2,
     backgroundColor: colors.cyan,
+  },
+  profilePressed: {
+    opacity: 0.75,
   },
   welcome: {
     gap: 7,
@@ -241,11 +216,6 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderColor: colors.border,
     backgroundColor: colors.surface,
-    shadowColor: colors.navy,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.04,
-    shadowRadius: 10,
-    elevation: 1,
   },
   vaultCardCompact: {
     padding: 14,
@@ -268,7 +238,7 @@ const styles = StyleSheet.create({
   },
   vaultLabel: {
     color: colors.navy,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '800',
     letterSpacing: 0.7,
     flexShrink: 1,
@@ -289,36 +259,13 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: -1,
   },
-  vaultWriteButton: {
-    width: '39%',
-    minWidth: 105,
-    minHeight: minimumTouchTarget,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 8,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.teal,
-    backgroundColor: 'transparent',
-  },
-  vaultWritePressed: {
-    opacity: 0.84,
-  },
-  vaultWriteText: {
-    flexShrink: 1,
-    color: colors.teal,
-    fontSize: 11,
-    fontWeight: '700',
-  },
   entryCountLabel: {
     color: colors.muted,
     fontSize: 13,
   },
   sectionHeading: {
     color: colors.navy,
-    fontSize: 17,
+    fontSize: 14,
     fontWeight: '700',
   },
   recentCard: {
@@ -329,11 +276,6 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: 17,
     backgroundColor: colors.surface,
-    shadowColor: colors.navy,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.035,
-    shadowRadius: 8,
-    elevation: 1,
   },
   recentCardCompact: {
     padding: 13,
@@ -359,45 +301,6 @@ const styles = StyleSheet.create({
     color: colors.teal,
     fontSize: 12,
     fontWeight: '700',
-  },
-  memoryRow: {
-    width: '100%',
-    alignSelf: 'stretch',
-    minHeight: 62,
-    justifyContent: 'center',
-    marginTop: 26,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    borderRadius: 14,
-    backgroundColor: colors.surface,
-  },
-  memoryCopy: {
-    width: '100%',
-    minWidth: 0,
-    gap: 5,
-  },
-  memoryTitle: {
-    width: '100%',
-    color: colors.navy,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  memoryDate: {
-    width: '100%',
-    color: colors.muted,
-    fontSize: 10,
-    paddingBottom: 10,
-  },
-  memoryTopRule: {
-    width: '100%',
-    height: StyleSheet.hairlineWidth,
-    marginBottom: 2,
-    backgroundColor: colors.border,
-  },
-  memoryPressed: {
-    opacity: 0.7,
   },
   stateBox: {
     alignItems: 'center',

@@ -27,17 +27,31 @@ def ask():
     if not isinstance(question, str) or not question.strip() or len(question) > MAX_QUESTION_LENGTH:
         raise ValueError("question is invalid.")
     account = current_account()
-    if account.role is AccountRole.OWNER:
+    requested_owner = body.get("owner_id")
+    person_id = account.person_id
+    owner_id = account.owner_id
+    if requested_owner is not None:
+        if not isinstance(requested_owner, str):
+            raise ValueError("owner_id is invalid")
+        if requested_owner == account.owner_id and account.role is AccountRole.BENEFICIARY:
+            owner_id = requested_owner
+        else:
+            link = next((r for r in current_app.extensions["auth_service"]._repository.list_relationships_for_account(account.account_id) if r.owner_id == requested_owner), None)
+            if link is None:
+                raise PermissionError("relationship unavailable")
+            owner_id = link.owner_id
+            person_id = link.person_id
+    elif account.role is AccountRole.OWNER:
         return jsonify({"answer": NEUTRAL_REPLY, "citations": []}), 200
     model = current_app.extensions.get("model_client")
-    active = current_app.extensions["api_state"].active_policy(account.owner_id)
+    active = current_app.extensions["api_state"].active_policy(owner_id)
     if model is None or active is None:
         return jsonify({"answer": NEUTRAL_REPLY, "citations": []}), 200
-    facts = current_app.extensions["facts_builder"](account.owner_id)
+    facts = current_app.extensions["facts_builder"](owner_id)
     response = current_app.extensions["qa_service"].answer(
         question,
-        owner_id=account.owner_id,
-        asker=account.person_id,
+        owner_id=owner_id,
+        asker=person_id,
         policy_source=active.source,
         app_facts=facts,
         today=current_app.extensions["today"](),

@@ -11,12 +11,24 @@ All endpoints are defined by the Flask routes in `backend/app/routes/`, except `
 | POST | `/auth/login` | Authenticate and issue a bearer token | None |
 | POST | `/auth/register-beneficiary` | Redeem an invitation and register a beneficiary | None |
 | POST | `/invitations` | Issue a beneficiary invitation | Owner bearer token |
+| GET | `/accounts/search?q=<username>` | Search existing account usernames (minimum 2 characters; at most 10 results) | Owner bearer token; 10 requests/minute |
+| POST | `/invitations/existing` | Invite an existing account using `account_id` and `relationship` | Owner bearer token |
+| GET | `/invitations/incoming` | List invitations addressed to the account | Bearer token |
+| GET | `/invitations/outgoing` | List existing-account invitations issued by the owner | Owner bearer token |
+| POST | `/invitations/<id>/accept` or `/decline` | Respond to an invitation addressed to the bearer account | Bearer token |
+| GET | `/beneficiary/relationships` | List accepted owner relationships available to this account | Bearer token |
 | POST | `/entries` | Create a diary or letter entry | Owner bearer token |
 | GET | `/entries` | List the owner's entries | Owner bearer token |
 | PUT | `/policy` | Parse and activate policy text | Owner bearer token |
 | POST | `/death-trigger` | Trigger the death state and freeze policy | Owner bearer token |
 | POST | `/ask` | Ask a grounded question | Any bearer token |
 | POST | `/owner/ask` | Ask a grounded question about the authenticated owner's diary | Owner bearer token |
+
+### Policy and Letters
+
+`PUT /policy` accepts the owner's Legacy Policy Language source and validates it through the backend lexer, parser, and interpreter before activating a version. The Policy Maker builds this source from linked beneficiaries, entry categories, access levels, restrictions, custody settings, and the default writing mode. See the [policy grammar and examples](grammar/README.md). An accepted policy is still evaluated by Prolog for each beneficiary request.
+
+Letter creation sends a verified beneficiary `recipient_id` and `scheduled_release_date` with the entry content. Both values are stored on that letter. The Policy Maker configures authorization only; each letter request must pass both Prolog policy authorization and the saved recipient/date checks before the content can reach the AI or beneficiary.
 
 ### Owner AI Chatbot
 
@@ -47,6 +59,8 @@ Conversation follow-up context is stored in SQL as at most four prior user quest
 
 Beneficiary `POST /ask` remains a separate workflow. It resolves the owner's policy through Prolog before permitted record views reach its model context; the owner endpoint does not modify that authorization path.
 
+Account search returns only `account_id`, `username`, and `display_name` (currently the username). It excludes the requester, uses normalized partial matching, has a two-character minimum, a ten-result limit, and an account-keyed rate limit. Invitation status is `pending`, `accepted`, `declined`, or derived as `expired`. Acceptance creates an owner/account relationship and a stable policy person identifier; it does not grant entry access. The owner’s Legacy Policy continues to determine the permission level, Prolog remains authoritative, and denied entry content is not supplied to the AI. Existing anonymous invitation registration remains available.
+
 Letter responses include a `disclaimer` field:
 `Letters of Wishes in ENNOVA are personal messages and are not legal wills or substitutes for legally executed estate documents. ENNOVA does not provide legal advice.`
 
@@ -54,7 +68,7 @@ The disclaimer appears for letter creation/listing, released-letter answers, and
 
 ## Durable application data
 
-The production factory uses the configured SQLAlchemy database for append-only diary and letter entries, ordered name/topic metadata, policy source versions, the irreversible death-trigger state, audit events, digest-bound derived summaries, and owner chatbot follow-up questions. The hash chain stores both the database timestamp and the exact original ISO timestamp string used in the digest. Prolog facts and parsed policy ASTs are rebuilt from persisted entries and policy source. Beneficiary Q&A remains stateless and re-evaluates current Prolog policy on every question. No upload route or document storage exists, so no file store is configured.
+The production factory uses the configured SQLAlchemy database for accounts, invitations, accepted beneficiary relationships, append-only diary and letter entries, ordered name/topic metadata, policy source versions, the irreversible death-trigger state, audit events, digest-bound derived summaries, and owner chatbot follow-up questions. The hash chain stores both the database timestamp and the exact original ISO timestamp string used in the digest. Prolog facts and parsed policy ASTs are rebuilt from persisted entries and policy source. Beneficiary Q&A remains stateless and re-evaluates current Prolog policy on every question. No upload route or document storage exists, so no file store is configured.
 
 The new migration is forward-only to protect diary and audit data. From `backend/`, apply locally with `flask --app run db upgrade`; for deployment, back up the database, verify the target and migration plan, and run the same command in the deployment environment. Verify with `flask --app run db current`. Recovery requires restoring a consistent database backup; backups must be encrypted, access-restricted, and retention-controlled. This repository does not supply an automated backup policy.
 

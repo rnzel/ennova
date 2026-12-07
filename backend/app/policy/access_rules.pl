@@ -7,6 +7,7 @@
 :- dynamic entry_mentions/2.
 :- dynamic entry_tag/2.
 :- dynamic letter/2.
+:- dynamic letter_release_date/2.
 :- dynamic grant/3.
 :- dynamic deny/3.
 :- dynamic release/3.
@@ -35,6 +36,7 @@ can_access(Person, EntryId, Level, Today, Decision) :-
 letter_status(Person, Title, Today, Status) :-
     (   valid_date(Today),
         letter(EntryId, Title),
+        unique_letter_title(EntryId, Title),
         can_access(Person, EntryId, verbatim, Today, allow)
     ->  Status = released
     ;   eligible_future_release(Person, Title, Today)
@@ -48,10 +50,12 @@ eligible_future_release(Person, Title, Today) :-
     letter(EntryId, Title),
     unique_letter_title(EntryId, Title),
     entry(EntryId, letter),
-    release(Person, Title, ReleaseDate),
+    letter_release_date(EntryId, ReleaseDate),
     valid_date(Today),
     valid_date(ReleaseDate),
     \+ explicit_deny(Person, EntryId, verbatim),
+    letter_recipient(EntryId, Person),
+    letter_policy_authorized(Person, EntryId, Title, verbatim),
     date_key(Today, TodayKey),
     date_key(ReleaseDate, ReleaseKey),
     TodayKey < ReleaseKey.
@@ -79,15 +83,28 @@ permitted_entry(Person, EntryId, RequestedLevel, _Today) :-
     level_rank(GrantLevel, GrantRank),
     level_rank(RequestedLevel, RequestRank),
     RequestRank =< GrantRank.
-permitted_entry(Person, EntryId, _RequestedLevel, Today) :-
+permitted_entry(Person, EntryId, RequestedLevel, Today) :-
     entry(EntryId, letter),
     letter(EntryId, Title),
     unique_letter_title(EntryId, Title),
-    release(Person, Title, ReleaseDate),
+    letter_release_date(EntryId, ReleaseDate),
     valid_date(ReleaseDate),
     date_key(Today, TodayKey),
     date_key(ReleaseDate, ReleaseKey),
-    TodayKey >= ReleaseKey.
+    TodayKey >= ReleaseKey,
+    letter_recipient(EntryId, Person),
+    letter_policy_authorized(Person, EntryId, Title, RequestedLevel).
+
+letter_policy_authorized(Person, EntryId, _Title, RequestedLevel) :-
+    grant(Person, GrantLevel, Selector),
+    selector_matches(Selector, EntryId),
+    level_rank(GrantLevel, GrantRank),
+    level_rank(RequestedLevel, RequestedRank),
+    RequestedRank =< GrantRank.
+letter_policy_authorized(Person, _EntryId, Title, verbatim) :-
+    % Legacy release statements still authorize their named recipient, but their
+    % date is ignored; the individual letter's stored date is authoritative.
+    release(Person, Title, _LegacyPolicyDate).
 
 unique_letter_title(EntryId, Title) :-
     % A title-keyed release must not authorize ambiguous letter facts.
@@ -98,6 +115,9 @@ selector_matches(mentioning(Name), EntryId) :-
     entry_mentions(EntryId, Name).
 selector_matches(tagged(Tag), EntryId) :-
     entry_tag(EntryId, Tag).
+selector_matches(all_entries, EntryId) :-
+    entry(EntryId, Type),
+    memberchk(Type, [diary, letter]).
 
 can_modify_policy(_Person) :-
     \+ policy_frozen.
@@ -180,6 +200,12 @@ allowed_context_fact(entry_tag(EntryId, Tag)) :-
 allowed_context_fact(letter(EntryId, Title)) :-
     atom(EntryId),
     atom(Title).
+allowed_context_fact(letter_release_date(EntryId, Date)) :-
+    atom(EntryId),
+    valid_date(Date).
+allowed_context_fact(letter_recipient(EntryId, Person)) :-
+    atom(EntryId),
+    atom(Person).
 allowed_context_fact(grant(Person, Level, Selector)) :-
     atom(Person),
     memberchk(Level, [existence, summary, verbatim]),
@@ -205,6 +231,7 @@ valid_selector(mentioning(Name)) :-
     atom(Name).
 valid_selector(tagged(Tag)) :-
     atom(Tag).
+valid_selector(all_entries).
 
 evaluate_request(access_request(Person, EntryId, Level, Today), Decision) :-
     !,

@@ -1,3 +1,4 @@
+import json
 import time
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
@@ -51,6 +52,18 @@ def test_groq_provider_selection_and_missing_key(monkeypatch):
     assert create_model_client() is sentinel
 
 
+def test_application_wires_same_configured_client_to_chat_and_writing():
+    model = GroqClient(api_key="test-key", client=sdk_client(MockCompletions()))
+    app = create_app(
+        model_client=model,
+        summarizer=FakeSummarizer(),
+        config_overrides={"TESTING": True, "SQLALCHEMY_DATABASE_URI": "sqlite://"},
+        entry_repository=InMemoryEntryRepository(),
+    )
+    assert app.extensions["model_client"] is model
+    assert app.extensions["writing_service"]._model is model
+
+
 def test_groq_owner_style_json_response_and_model_configuration():
     api = MockCompletions(completion('{"text":"A grounded answer.","citation_ids":["entry-1"]}'))
     client = GroqClient(api_key="test-key", model="openai/gpt-oss-120b", client=sdk_client(api))
@@ -61,6 +74,22 @@ def test_groq_owner_style_json_response_and_model_configuration():
     assert request["model"] == "openai/gpt-oss-120b"
     assert request["response_format"]["type"] == "json_schema"
     assert request["messages"][0]["role"] == "system"
+
+
+def test_groq_writing_payload_uses_compatible_provider_envelope():
+    writing_payload = json.dumps({"content": "Corrected text.", "suggestions": ["Review punctuation."]})
+    api = MockCompletions(completion(json.dumps({"text": writing_payload, "citation_ids": []})))
+    client = GroqClient(api_key="test-key", client=sdk_client(api))
+    result = client.complete(ModelPrompt(
+        "Return the provider's text and citation_ids envelope.",
+        (PromptMessage("user", "writing task"),),
+        (),
+    ))
+    from app.services.writing_service import WritingService
+    assert WritingService._validate_response(result) == (
+        "Corrected text.", ("Review punctuation.",)
+    )
+    assert api.requests[0]["response_format"]["type"] == "json_schema"
 
 
 def test_groq_beneficiary_tool_call_and_safe_tool_result_mapping():

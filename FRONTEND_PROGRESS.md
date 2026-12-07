@@ -15,7 +15,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 
 ### F11a – Mobile UI skeleton (Expo) `[~]`
 - [x] Expo Router app with intro, sign-in, five tabs (home, journal, people, policy, more), entry create/detail, assistant, settings, beneficiary, and not-found routes
-- [x] Shared components: `ActionButton`, `AppScreen`, `Brand`, `EntryRow`, `PageTitle`, `Panel`, `PreviewNotice`, `VisibilityBadge`
+- [x] Shared components: `ActionButton`, `AppScreen`, `Brand`, `EntryRow`, `PageTitle`, `Panel`, `PreviewNotice`
 - [x] Theme constants (colors, spacing) and `StyleSheet.create` styling
 - [x] `AppDataProvider` (React Context) with fictional mock entries, beneficiaries, and policy text
 - [x] Journal search/filter with explicit empty state
@@ -120,11 +120,14 @@ Depends on F11b; backend F7, F7a, F7c–F7e, F8, F9a.
 - [x] Focused tests cover API request/error behavior, auth/logout, journal search/filter, policy generation, login/registration, Letter of Wishes, assistant authorization/citations/retry, invitation preview/issuance, and network/timeout errors
 - [~] Added accessible names/roles/states to reviewed controls, keyboard avoidance and scrolling, and 44-point navigation targets; larger system-font/device validation remains pending
 - [x] Reviewed remaining theme and literal text color pairs; all measured pairs meet 4.5:1 contrast (4.70:1 minimum)
+- [~] Kept the diary title outside the scrollable writing area so focusing it does not jump it to the top; regression test added, validation pending
+- [~] Moved the writing-mode picker beside the people control in the diary header; regression test added, validation pending
+- [~] Added safe-area padding to diary/letter actions, reduced editor bottom spacing while the keyboard is open, and replaced the unsaved-changes alert with a design-system modal; the editor test file passes (19 tests) and lint on changed editor files passes. Workspace typecheck still reports existing dependency and icon-prop errors; Android hardware-back, navigation-gesture, and device checks remain pending. Existing-entry editing remains unavailable under the append-only design.
 - [~] Attempted a 320×568 viewport check across the routes; the browser DOM showed no horizontal overflow, but the web preview rendered without React Native styles. The minimum target is now 360×640 logical points; real small-phone check remains pending
 - [x] `npm test -- --watch=false`, `npm run lint`, and `npm run typecheck` pass (2026-11-22)
 - [x] Current full frontend validation: `npm test` (11 suites, 46 tests), `npm run lint`, and `npm run typecheck` pass (2026-11-25)
 - **Paradigm:** n/a (quality)
-- **Files changed:** `frontend/mobile/package.json`, `frontend/mobile/tsconfig.json`, `frontend/mobile/services/api.test.ts`, `frontend/mobile/context/AuthProvider.test.tsx`, `frontend/mobile/__tests__/assistant.test.tsx`, `frontend/mobile/__tests__/people.test.tsx`, `frontend/mobile/__tests__/journal.test.tsx`, `frontend/mobile/__tests__/policy.test.tsx`, `frontend/mobile/__tests__/entry-form.test.tsx`, `frontend/mobile/__tests__/login.test.tsx`, reviewed app screens, `frontend/mobile/components/ActionButton.tsx`, `frontend/mobile/components/Brand.tsx`, `frontend/mobile/components/EntryRow.tsx`, `frontend/mobile/components/PageTitle.tsx`, `frontend/mobile/constants/theme.ts`
+- **Files changed:** `frontend/mobile/package.json`, `frontend/mobile/tsconfig.json`, `frontend/mobile/services/api.test.ts`, `frontend/mobile/context/AuthProvider.test.tsx`, `frontend/mobile/__tests__/assistant.test.tsx`, `frontend/mobile/__tests__/people.test.tsx`, `frontend/mobile/__tests__/journal.test.tsx`, `frontend/mobile/__tests__/policy.test.tsx`, `frontend/mobile/__tests__/entry-form.test.tsx`, `frontend/mobile/__tests__/login.test.tsx`, reviewed app screens, `frontend/mobile/app/entries/new.tsx`, `frontend/mobile/components/AppScreen.tsx`, `frontend/mobile/components/ActionButton.tsx`, `frontend/mobile/components/Brand.tsx`, `frontend/mobile/components/EntryRow.tsx`, `frontend/mobile/components/PageTitle.tsx`, `frontend/mobile/constants/theme.ts`
 - **Tests:** `npm test -- --watch=false` (11 passed); `npm run lint` and `npm run typecheck` pass (2026-11-22)
 - **Open issues:** This remains a focused pass, not a full-app accessibility certification. Real small-phone and larger-font checks at 360×640, teammate verification (Bart), and team confirmation of the supported Node.js range remain pending.
 - **Verified by:** pending
@@ -206,6 +209,10 @@ Device trust, recovery codes, password reset, full trustee verification workflow
 | Instructions update (2026-11-25) | Moved frontend-specific guidance to a path-specific Copilot instruction with current API, policy, lint, and test guidance | Continue F11g quality/accessibility audit |
 
 F11g quality continuation (2026-11-25): extended keyboard/scroll behavior, accessible names and navigation targets; documented the 360×640 minimum layout target and Node engine intersection. Real small-phone check and teammate verification (Bart) remain pending.
+
+F11g editor keyboard spacing (2026-12-03): verified the keyboard-spacing regression test, the full entry-form suite (19 tests), and lint on changed editor files. Workspace typecheck remains blocked by existing dependency and icon-prop errors; Android-device verification remains pending.
+
+F11g discard modal (2026-12-03): replaced the editor's native alert with a responsive modal matching ENNOVA's modal styles and ActionButton controls. The focused editor test file (19 tests) and changed-file lint pass; workspace typecheck and native-device navigation checks remain pending.
 
 ## Consolidated next steps
 

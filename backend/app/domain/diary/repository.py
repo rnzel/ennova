@@ -19,6 +19,7 @@ class StoredEntry:
     names: tuple[str, ...]
     topics: tuple[str, ...]
     chain_entry: ChainedEntry
+    mentioned_account_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validate the immutable record and bind its hash to stored identity."""
@@ -36,6 +37,10 @@ class StoredEntry:
             isinstance(topic, str) for topic in self.topics
         ):
             raise TypeError("topics must be a tuple of strings.")
+        if (not isinstance(self.mentioned_account_ids, tuple)
+                or not all(isinstance(item, str) and item for item in self.mentioned_account_ids)
+                or len(set(self.mentioned_account_ids)) != len(self.mentioned_account_ids)):
+            raise TypeError("mentioned_account_ids must be unique non-empty account IDs.")
 
         hash_data = self.chain_entry.entry
         if hash_data.original_content != self.entry.original_content:
@@ -46,6 +51,8 @@ class StoredEntry:
             raise ValueError("The hash metadata must include owner_id.")
         if ("entry_id", self.entry.entry_id) not in hash_data.metadata:
             raise ValueError("The hash metadata must include entry_id.")
+        if tuple(value for key, value in hash_data.metadata if key == "mentioned_account_id") != self.mentioned_account_ids:
+            raise ValueError("Mention metadata must be bound to the entry hash.")
 
 
 class EntryRepository(ABC):

@@ -188,6 +188,30 @@ def test_writes_are_refused_after_trigger_but_existing_invitation_redeems():
     assert redeem(client, code) is not None
 
 
+def test_auth_rate_limits_return_safe_429_with_retry_after():
+    app = build_app()
+    client = app.test_client()
+    login_responses = [client.post(
+        "/auth/login",
+        json={"username": "nobody", "password": "fictional-password"},
+    ) for _ in range(6)]
+    login_limited = login_responses[-1]
+    assert login_limited.status_code == 429
+    assert login_limited.get_json() == {
+        "code": "rate_limited",
+        "message": "An unexpected error occurred.",
+    }
+    assert 0 < int(login_limited.headers["Retry-After"]) <= 60
+
+    registration_responses = [client.post(
+        "/auth/register-owner",
+        json={"username": "new_user", "email": "fictional@example.test", "password": "fictional-password"},
+    ) for _ in range(4)]
+    registration_limited = registration_responses[-1]
+    assert registration_limited.status_code == 429
+    assert 0 < int(registration_limited.headers["Retry-After"]) <= 3600
+
+
 def test_identity_fields_in_registration_body_are_ignored():
     app = build_app()
     client = app.test_client()

@@ -36,3 +36,17 @@ class Invitation:
     person_id: str
     expires_at: datetime
     used: bool = False
+    target_account_id: str | None = None
+    relationship: str | None = None
+    status: str = "pending"
+
+
+@dataclass(frozen=True, slots=True)
+class BeneficiaryRelationship:
+    """Accepted owner-to-account link; it does not grant diary access."""
+
+    owner_id: str
+    account_id: str
+    person_id: str
+    relationship: str
+    accepted_at: datetime

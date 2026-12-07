@@ -1,4 +1,5 @@
 from datetime import date, datetime, timezone
+import json
 import importlib.util
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from app import create_app
 from app.extensions import db
 from app.infrastructure.sql_persistence import (
     SQLAlchemyApiState, SQLAlchemyEntryRepository, SQLAlchemyOwnerConversationStore,
-    SQLAlchemySummaryStore,
+    SQLAlchemySummaryStore, SQLAlchemyDerivedVersionRepository, SQLAlchemyPendingReviewRepository,
 )
 from app.models import AccountRecord
 from app.ai.model_summaries import SummaryArtifact
@@ -20,10 +21,18 @@ from app.services.api_state import AuditRecord
 from app.services.diary_service import DiaryService
 from app.domain.processing import PersonReference, verify_hash_chain
 from app.models.application_persistence import (
+    DiaryEntryMentionRecord,
     DiaryEntryNameRecord,
     DiaryEntryRecord,
     DiaryEntryTopicRecord,
+    DerivedVersionRecord,
+    PendingWritingReviewRecord,
 )
+from app.domain.writing_modes import DerivedVersion, ReviewSuggestion
+from app.domain.processing import DiffSegment
+from app.ai.client import FakeModelClient, ModelResponse
+from app.services.writing_service import WritingService
+from app.errors import AIServiceUnavailable
 
 
 @pytest.fixture
@@ -69,8 +78,48 @@ def test_letter_release_date_tags_and_hash_round_trip(sql_app):
         )
         loaded = repo.get("owner-a", "letter-1")
         assert loaded.entry.release_date == release
+        assert loaded.entry.status == "private"
+        assert db.session.get(DiaryEntryRecord, ("owner-a", "letter-1")).letter_status == "private"
         assert loaded.entry.tags == ("family",)
         assert verify_hash_chain(tuple(x.chain_entry for x in repo.list_for_owner("owner-a")))
+
+
+def test_mentioned_account_ids_round_trip_and_are_immutable(sql_app):
+    with sql_app.app_context():
+        db.session.add(AccountRecord(account_id="account-b", username="b", email="b@example.test",
+            owner_id="owner-a", person_id="b", role="beneficiary", password_hash="test-hash"))
+        db.session.commit()
+        service = DiaryService(SQLAlchemyEntryRepository())
+        created = service.add_diary_entry("owner-a", "mentioned", "A private note.",
+            datetime(2025, 3, 1, 12, 30, tzinfo=timezone.utc), mentioned_account_ids=("account-b",))
+        db.session.remove()
+        loaded = SQLAlchemyEntryRepository().get("owner-a", "mentioned")
+        assert loaded.mentioned_account_ids == ("account-b",)
+        assert loaded.chain_entry.digest == created.chain_entry.digest
+        assert verify_hash_chain(tuple(x.chain_entry for x in SQLAlchemyEntryRepository().list_for_owner("owner-a")))
+        evidence = db.session.get(DiaryEntryMentionRecord, ("owner-a", "mentioned", 0))
+        evidence.account_id = "owner-a"
+        with pytest.raises(ValueError, match="append-only"):
+            db.session.flush()
+        db.session.rollback()
+
+
+def test_entries_remain_readable_before_additive_mentions_migration(sql_app):
+    with sql_app.app_context():
+        repository = SQLAlchemyEntryRepository()
+        DiaryService(repository).add_diary_entry(
+            "owner-a", "legacy-entry", "An existing entry.",
+            datetime(2025, 3, 1, 12, 30, tzinfo=timezone.utc),
+        )
+        db.session.remove()
+        DiaryEntryMentionRecord.__table__.drop(db.engine)
+
+        loaded = repository.get("owner-a", "legacy-entry")
+        assert loaded.entry.original_content == "An existing entry."
+        assert loaded.mentioned_account_ids == ()
+        listed = repository.list_for_owner("owner-a")
+        assert len(listed) == 1
+        assert listed[0].entry.original_content == loaded.entry.original_content
 
 
 def test_sqlalchemy_rejects_diary_entry_update_and_delete(sql_app):
@@ -129,6 +178,125 @@ def test_sqlalchemy_rejects_related_entry_evidence_update_and_delete(
         db.session.rollback()
 
 
+def test_derived_versions_are_owner_scoped_append_only_and_preserve_source(sql_app):
+    with sql_app.app_context():
+        entries = SQLAlchemyEntryRepository()
+        original = DiaryService(entries).add_diary_entry(
+            "owner-a", "source", "Original text.", datetime(2025, 3, 1, tzinfo=timezone.utc)
+        )
+        repository = SQLAlchemyDerivedVersionRepository()
+        version = DerivedVersion("source", original.chain_entry.digest, "light_fix", "Corrected text.",
+                                 (DiffSegment("equal", ""),),
+                                 (ReviewSuggestion("missing_terminal_punctuation", 7,
+                                                   "Entry is missing terminal punctuation."),))
+        first = repository.append("owner-a", "derived-1", version, datetime.now(timezone.utc))
+        second = repository.append("owner-a", "derived-2", version, datetime.now(timezone.utc))
+        assert first["version"] == version
+        assert repository.get("owner-a", "derived-1")["version"] == version
+        assert repository.get("other-owner", "derived-1") is None
+        assert len(repository.list_for_entry("owner-a", "source")) == 2
+        assert repository.list_for_entry("other-owner", "source") == ()
+        assert entries.get("owner-a", "source").chain_entry.digest == original.chain_entry.digest
+        with pytest.raises(Exception):
+            repository.append("owner-a", "derived-1", version, datetime.now(timezone.utc))
+        with pytest.raises(ValueError, match="unavailable"):
+            repository.append("owner-a", "orphan", DerivedVersion(
+                "missing", "digest", "light_fix", "text", ()), datetime.now(timezone.utc))
+        row = db.session.get(DerivedVersionRecord, "derived-1")
+        row.content = "changed"
+        with pytest.raises(ValueError, match="append-only"):
+            db.session.flush()
+        db.session.rollback()
+
+
+def test_writing_service_modes_validation_retry_and_owner_isolation(sql_app):
+    with sql_app.app_context():
+        entries = SQLAlchemyEntryRepository()
+        diary = DiaryService(entries)
+        original = diary.add_diary_entry("owner-a", "writing-entry", "Original note", datetime.now(timezone.utc))
+        repository = SQLAlchemyDerivedVersionRepository()
+        verbatim_model = FakeModelClient(())
+        pending = SQLAlchemyPendingReviewRepository()
+        service = WritingService(diary, verbatim_model, repository, lambda: datetime.now(timezone.utc), pending)
+        result = service.process("owner-a", "writing-entry", "verbatim")
+        assert result.content == "Original note"
+        assert verbatim_model.prompts == []
+
+        fixed = FakeModelClient((ModelResponse(json.dumps({
+            "text": json.dumps({"content": "Original note.", "suggestions": []}),
+            "citation_ids": [],
+        })),))
+        service = WritingService(diary, fixed, repository, lambda: datetime.now(timezone.utc), pending)
+        first = service.process("owner-a", "writing-entry", "light_fix")
+        second = service.process("owner-a", "writing-entry", "light_fix")
+        assert len(fixed.prompts) == 1
+        assert first.version_id == second.version_id
+        assert first.content == "Original note."
+        assert len(repository.list_for_entry("owner-a", "writing-entry")) == 1
+
+        review_client = FakeModelClient((ModelResponse(json.dumps({
+            "text": json.dumps({"content": "Suggested note.", "suggestions": ["Add terminal punctuation."]}),
+            "citation_ids": [],
+        })),))
+        review_service = WritingService(diary, review_client, repository, lambda: datetime.now(timezone.utc), pending)
+        review = review_service.process("owner-a", "writing-entry", "review")
+        assert review.pending and review.suggestions == ("Add terminal punctuation.",)
+        assert len(repository.list_for_entry("owner-a", "writing-entry")) == 1
+        assert review.review_id
+        assert pending.get("owner-a", review.review_id)["status"] == "pending"
+        assert repository.get("someone-else", first.version_id) is None
+        assert diary.get_entry("owner-a", "writing-entry").entry.original_content == "Original note"
+        assert diary.get_entry("owner-a", "writing-entry").chain_entry.digest == original.chain_entry.digest
+
+        bad = WritingService(diary, FakeModelClient((ModelResponse("not json"),)), repository,
+                             lambda: datetime.now(timezone.utc), pending)
+        diary.add_diary_entry("owner-a", "bad-review", "Text", datetime.now(timezone.utc))
+        with pytest.raises(AIServiceUnavailable):
+            bad.process("owner-a", "bad-review", "review")
+        failing = WritingService(diary, FakeModelClient(()), repository, lambda: datetime.now(timezone.utc), pending)
+        with pytest.raises(AIServiceUnavailable):
+            failing.process("owner-a", "bad-review", "review")
+        with pytest.raises(ValueError, match="unavailable"):
+            service.process("other-owner", "writing-entry", "light_fix")
+
+
+def test_pending_review_durable_resolution_lifecycle(sql_app):
+    with sql_app.app_context():
+        diary = DiaryService(SQLAlchemyEntryRepository())
+        source = diary.add_diary_entry("owner-a", "review-source", "Original", datetime.now(timezone.utc))
+        repo = SQLAlchemyPendingReviewRepository()
+        now = datetime.now(timezone.utc)
+        item = repo.append_pending("owner-a", "review-1", "review-source", source.chain_entry.digest,
+                                   "Proposed", ("Suggestion",), now)
+        db.session.remove()
+        assert repo.get("owner-a", "review-1")["content"] == "Proposed"
+        assert repo.get("other", "review-1") is None
+        assert len(repo.list_for_entry("owner-a", "review-source")) == 1
+        with pytest.raises(ValueError, match="unavailable"):
+            repo.append_pending("other", "review-other", "review-source", source.chain_entry.digest, "x", (), now)
+        with pytest.raises(ValueError, match="digest"):
+            repo.append_pending("owner-a", "review-bad", "review-source", "bad", "x", (), now)
+
+        accepted = repo.accept("owner-a", "review-1", approved_content="Approved", now=now)
+        assert accepted["status"] == "accepted" and accepted["accepted_version_id"]
+        assert SQLAlchemyDerivedVersionRepository().get("owner-a", accepted["accepted_version_id"])["version"].text == "Approved"
+        with pytest.raises(ValueError, match="resolved"):
+            repo.accept("owner-a", "review-1", approved_content="Again", now=now)
+        assert diary.get_entry("owner-a", "review-source").chain_entry.digest == source.chain_entry.digest
+
+        rejected = repo.append_pending("owner-a", "review-2", "review-source", source.chain_entry.digest, "Proposal", (), now)
+        repo.reject("owner-a", "review-2", now=now)
+        with pytest.raises(ValueError, match="resolved"):
+            repo.accept("owner-a", "review-2", approved_content="No", now=now)
+        with pytest.raises(ValueError, match="resolved"):
+            repo.reject("owner-a", "review-1", now=now)
+        row = db.session.get(PendingWritingReviewRecord, "review-2")
+        row.proposed_content = "mutated"
+        with pytest.raises(ValueError, match="immutable"):
+            db.session.flush()
+        db.session.rollback()
+
+
 def test_access_state_summaries_and_owner_context_are_durable(sql_app):
     with sql_app.app_context():
         state = SQLAlchemyApiState()
@@ -168,4 +336,5 @@ def test_forward_migrations_apply_to_disposable_sqlite():
                 module.upgrade()
         tables = set(inspect(connection).get_table_names())
     assert {"accounts", "invitations", "diary_entries", "policy_versions",
-            "owner_conversations", "audit_events"}.issubset(tables)
+            "owner_conversations", "audit_events", "diary_entry_mentions",
+            "derived_versions", "pending_writing_reviews"}.issubset(tables)

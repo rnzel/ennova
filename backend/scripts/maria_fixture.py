@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app.domain.diary import InMemoryEntryRepository, StoredEntry
 from app.domain.processing import PersonReference
-from app.policy import AppFacts, ReleaseLetter, parse
+from app.policy import AppFacts
 from app.services.access_facts import build_app_facts
 from app.services.diary_service import DiaryService
 
@@ -72,24 +72,10 @@ class MariaFixture:
     release_date: date
 
 
-def _letter_release_date(policy_source: str) -> date:
-    policy = parse(policy_source)
-    dates = tuple(
-        statement.release_date
-        for statement in policy.statements
-        if isinstance(statement, ReleaseLetter)
-        and statement.title == LETTER_TITLE
-        and statement.person.casefold() == "maria"
-    )
-    if len(dates) != 1:
-        raise ValueError("The Maria sample policy must define one daughter-letter release date.")
-    return dates[0]
-
-
 def build_maria_fixture() -> MariaFixture:
-    """Build Lola's deterministic diary and derive letter metadata from policy."""
+    """Build Lola's deterministic diary with an independently stored letter date."""
     policy_source = POLICY_PATH.read_text(encoding="utf-8")
-    release_date = _letter_release_date(policy_source)
+    release_date = date(2040, 5, 1)
     repository = InMemoryEntryRepository()
     service = DiaryService(repository)
     people = (

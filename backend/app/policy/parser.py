@@ -7,6 +7,7 @@ from datetime import date
 from app.errors import PolicySyntaxError
 
 from .ast_nodes import (
+    AllEntriesSelector,
     DefaultWritingMode,
     MayNotRead,
     MayNotSeeExistence,
@@ -119,6 +120,8 @@ class Parser:
             return self.parse_protocol_block()
         if token.kind is TokenKind.KEYWORD and token.value == "trustee":
             return self.parse_trustee_statement()
+        if token.kind is TokenKind.KEYWORD and token.value == "custodian":
+            return self.parse_simple_custodian_statement()
         return self.parse_global_statement()
 
     def parse_protocol_block(self) -> ProtocolBlock:
@@ -151,10 +154,43 @@ class Parser:
 
     def parse_protocol_line(self) -> ProtocolStatement:
         """Parse one grant or deny statement inside a protocol block."""
+        if self._match_keyword("allow"):
+            return self.parse_simple_permission(denied=False)
+        if self._match_keyword("deny"):
+            return self.parse_simple_permission(denied=True)
         self._expect_keyword("may")
         if self._match_keyword("not"):
             return self.parse_deny_statement()
         return self.parse_grant_statement()
+
+    def parse_simple_permission(self, *, denied: bool) -> ProtocolStatement:
+        """Parse concise allow/deny forms and translate them to existing AST nodes."""
+        token = self._current
+        if token.kind is TokenKind.KEYWORD and token.value == "existence":
+            self._advance()
+            selector = self.parse_simple_selector()
+            return MayNotSeeExistence(selector) if denied else MaySeeExistence(selector)
+        if token.kind is TokenKind.KEYWORD and token.value in ("summary", "full_access"):
+            self._advance()
+            level = "summary" if token.value == "summary" else "verbatim"
+            selector = self.parse_simple_selector()
+            return MayNotRead(level, selector) if denied else MayRead(level, selector)
+        raise PolicySyntaxError(
+            "Expected permission 'existence', 'summary', or 'full_access'.",
+            token.line,
+            token.column,
+        )
+
+    def parse_simple_selector(self) -> Selector:
+        """Parse an optional `for tag` or `for mentioning` clause."""
+        if not self._match_keyword("for"):
+            return AllEntriesSelector()
+        if self._match_keyword("tag"):
+            return self.parse_tagged_selector()
+        if self._match_keyword("mentioning"):
+            return self.parse_mentioning_selector()
+        token = self._current
+        raise PolicySyntaxError("Expected 'tag' or 'mentioning' after 'for'.", token.line, token.column)
 
     def parse_grant_statement(self) -> ProtocolStatement:
         """Parse one positive access grant."""
@@ -281,6 +317,16 @@ class Parser:
         self._expect_keyword("days")
         return TransferCustody(person, days)
 
+    def parse_simple_custodian_statement(self) -> TransferCustody:
+        """Parse a concise custodian identity and unavailability threshold."""
+        self._expect_keyword("custodian")
+        person = self.parse_identifier("custodian identifier")
+        self._expect_keyword("after")
+        days = int(self._expect(TokenKind.INTEGER, "a day count").value)
+        self._expect_keyword("days")
+        self._expect_keyword("unavailable")
+        return TransferCustody(person, days)
+
     def parse_trustee_statement(self) -> Trustee:
         """Parse the optional top-level trustee identity statement."""
         self._expect_keyword("trustee")
@@ -291,8 +337,8 @@ class Parser:
         """Parse the default writing mode statement."""
         self._expect_keyword("default")
         self._expect_keyword("writing")
-        self._expect_keyword("mode")
-        self._expect(TokenKind.COLON, "':'")
+        if self._match_keyword("mode"):
+            self._expect(TokenKind.COLON, "':'")
         return DefaultWritingMode(self.parse_writing_mode())
 
     def parse_writing_mode(self) -> str:
