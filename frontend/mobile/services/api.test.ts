@@ -1,7 +1,13 @@
 // Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
 // Paradigm: Functional (API boundary tests)
 
-import { ApiError, apiRequest } from './api'
+import {
+  ApiError,
+  apiRequest,
+  fetchReleasedLetter,
+  fetchReleasedLetters,
+  markReleasedLetterRead,
+} from './api'
 
 const fetchMock = jest.fn()
 
@@ -10,6 +16,41 @@ describe('apiRequest', () => {
     process.env.EXPO_PUBLIC_API_BASE_URL = 'http://localhost:5000/'
     fetchMock.mockReset()
     globalThis.fetch = fetchMock
+  })
+
+  describe('released-letter API requests', () => {
+    beforeEach(() => {
+      process.env.EXPO_PUBLIC_API_BASE_URL = 'http://localhost:5000'
+      fetchMock.mockReset()
+      fetchMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ letters: [], unread_count: 0 }),
+      })
+      globalThis.fetch = fetchMock
+    })
+
+    it('uses the authenticated Inbox, detail, and read-status routes with encoded IDs', async () => {
+      await fetchReleasedLetters('fictional-token')
+      await fetchReleasedLetter('fictional-token', 'owner/a', 'letter id')
+      await markReleasedLetterRead('fictional-token', 'owner/a', 'letter id')
+
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        'http://localhost:5000/inbox/letters',
+        expect.objectContaining({ method: 'GET', headers: expect.objectContaining({ Authorization: 'Bearer fictional-token' }) }),
+      )
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        'http://localhost:5000/inbox/letters/owner%2Fa/letter%20id',
+        expect.objectContaining({ method: 'GET', headers: expect.objectContaining({ Authorization: 'Bearer fictional-token' }) }),
+      )
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        3,
+        'http://localhost:5000/inbox/letters/owner%2Fa/letter%20id/read',
+        expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ Authorization: 'Bearer fictional-token' }) }),
+      )
+    })
   })
 
   it('sends JSON and attaches bearer authorization without exposing the token', async () => {

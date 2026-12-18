@@ -1,7 +1,7 @@
 // Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
 // Paradigm: Functional (journal UI)
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'expo-router'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { AppScreen } from '@/components/AppScreen'
@@ -31,7 +31,10 @@ export default function JournalScreen() {
   )
 
   return (
-    <AppScreen floatingAction={accountRole === 'beneficiary' ? undefined : <WriteEntryButton variant="floating" />}>
+    <AppScreen
+      floatingAction={accountRole === 'beneficiary' ? undefined : <WriteEntryButton variant="floating" />}
+      onRefresh={accountRole === 'owner' ? refreshEntries : undefined}
+    >
       <PageTitle
         title="Journal"
         description="Your private collection of memories, notes, and letters."
@@ -111,23 +114,6 @@ function entryTimestamp(entry: DiaryEntry) {
 }
 
 function JournalEntryCard({ entry }: { entry: DiaryEntry }) {
-  const { entryDetails, loadEntryDetail } = useAppData()
-  const detail = entryDetails[entry.id]
-  const [previewUnavailable, setPreviewUnavailable] = useState(false)
-
-  useEffect(() => {
-    if (entry.source !== 'api' || detail || previewUnavailable) return
-    let active = true
-    loadEntryDetail(entry.id).catch(() => {
-      if (active) setPreviewUnavailable(true)
-    })
-    return () => { active = false }
-  }, [detail, entry.id, entry.source, loadEntryDetail, previewUnavailable])
-
-  const preview = entry.source === 'api'
-    ? detail?.content || (previewUnavailable ? 'Preview unavailable.' : 'Loading preview…')
-    : entry.summary || entry.content
-
   return (
     <View style={styles.entryCard}>
       <Link href={{ pathname: '/entries/[id]', params: { id: entry.id } }} asChild>
@@ -140,7 +126,9 @@ function JournalEntryCard({ entry }: { entry: DiaryEntry }) {
             {entry.title ? <Text numberOfLines={1} style={styles.entryTitle}>{entry.title}</Text> : <View style={styles.entryTitleSpacer} />}
             <Text numberOfLines={1} style={styles.entryDate}>{entry.date}</Text>
           </View>
-          <Text numberOfLines={2} style={styles.entryPreview}>{preview}</Text>
+          <Text numberOfLines={2} style={styles.entryPreview}>
+            {entry.summary || entry.content}
+          </Text>
         </Pressable>
       </Link>
     </View>
@@ -175,30 +163,31 @@ const styles = StyleSheet.create({
   },
   categories: {
     flexDirection: 'row',
-    gap: 10,
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
   },
   categoryButton: {
     flex: 1,
     minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: spacing.sm,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 12,
+    borderRadius: 10,
     backgroundColor: colors.surface,
   },
   categoryButtonSelected: {
     borderColor: colors.teal,
-    backgroundColor: colors.teal,
+    backgroundColor: colors.cyan,
   },
   categoryLabel: {
-    color: colors.navy,
+    color: colors.muted,
     fontSize: 12,
     fontWeight: '700',
   },
   categoryLabelSelected: {
-    color: colors.surface,
+    color: colors.navy,
   },
   search: {
     minHeight: 46,

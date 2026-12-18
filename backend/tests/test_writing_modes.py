@@ -275,6 +275,7 @@ def test_derived_canary_never_reaches_grounded_prompts_or_tool_results(
         "owner-lola",
         (stored_entry,),
         ("Maria",),
+        beneficiary_scopes=(("maria", "ALL_ENTRIES"),),
         death_triggered=True,
         policy_frozen=True,
     )

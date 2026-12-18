@@ -6,10 +6,11 @@ from datetime import datetime, timezone
 
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.accounts.models import AccountRole, BeneficiaryRelationship, Invitation, UserAccount
+from app.domain.accounts.models import AccessScope, AccountRole, BeneficiaryRelationship, Invitation, UserAccount
 from app.errors import ConflictError, InvalidBeneficiaryError
 from app.extensions import db
 from app.models.account_persistence import AccountRecord, BeneficiaryRelationshipRecord, InvitationRecord
+from app.models.application_persistence import OwnerCheckInRecord
 
 from app.domain.accounts.repository import UserRepository
 
@@ -28,7 +29,7 @@ def _account(row):
 def _invitation(row):
     return Invitation(
         row.code_hash, row.owner_id, row.person_id, _aware(row.expires_at), row.used,
-        row.target_account_id, row.relationship, row.status
+        row.target_account_id, row.relationship, row.status, AccessScope(row.access_scope)
     )
 
 
@@ -39,6 +40,13 @@ def _utc_naive(value):
 
 class SQLAlchemyUserRepository(UserRepository):
     """Persist accounts and invitations in the Flask application's database."""
+
+    def __init__(self, clock=None) -> None:
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def bind_clock(self, clock) -> None:
+        """Use the application server clock for initial owner activation."""
+        self._clock = clock
 
     def add_user(self, account: UserAccount, invitation: Invitation | None = None) -> None:
         try:
@@ -61,6 +69,18 @@ class SQLAlchemyUserRepository(UserRepository):
                 person_id=account.person_id, role=account.role.value,
                 password_hash=account.password_hash,
             ))
+            if account.role is AccountRole.OWNER:
+                db.session.add(OwnerCheckInRecord(
+                    owner_id=account.account_id,
+                    activated_at=_utc_naive(self._clock()),
+                ))
+            if invitation is not None:
+                db.session.add(BeneficiaryRelationshipRecord(
+                    owner_id=invitation.owner_id, account_id=account.account_id,
+                    person_id=invitation.person_id, relationship="beneficiary",
+                    accepted_at=_utc_naive(datetime.now(timezone.utc)),
+                    access_scope=invitation.access_scope.value,
+                ))
             db.session.commit()
         except IntegrityError as error:
             db.session.rollback()
@@ -88,11 +108,11 @@ class SQLAlchemyUserRepository(UserRepository):
 
     def list_relationships_for_account(self, account_id: str):
         rows = db.session.execute(db.select(BeneficiaryRelationshipRecord).where(BeneficiaryRelationshipRecord.account_id == account_id)).scalars()
-        return tuple(BeneficiaryRelationship(r.owner_id, r.account_id, r.person_id, r.relationship, _aware(r.accepted_at)) for r in rows)
+        return tuple(BeneficiaryRelationship(r.owner_id, r.account_id, r.person_id, r.relationship, _aware(r.accepted_at), AccessScope(r.access_scope)) for r in rows)
 
     def list_relationships_for_owner(self, owner_id: str):
         rows = db.session.execute(db.select(BeneficiaryRelationshipRecord).where(BeneficiaryRelationshipRecord.owner_id == owner_id)).scalars()
-        return tuple(BeneficiaryRelationship(r.owner_id, r.account_id, r.person_id, r.relationship, _aware(r.accepted_at)) for r in rows)
+        return tuple(BeneficiaryRelationship(r.owner_id, r.account_id, r.person_id, r.relationship, _aware(r.accepted_at), AccessScope(r.access_scope)) for r in rows)
 
     def invitation_for_account(self, invitation_id: str, account_id: str, *, now, accept: bool) -> Invitation:
         row = db.session.get(InvitationRecord, invitation_id, with_for_update=True)
@@ -100,12 +120,20 @@ class SQLAlchemyUserRepository(UserRepository):
             db.session.rollback()
             raise ValueError("invitation unavailable")
         if accept:
-            db.session.add(BeneficiaryRelationshipRecord(owner_id=row.owner_id, account_id=account_id, person_id=row.person_id, relationship=row.relationship or "", accepted_at=_utc_naive(now)))
+            db.session.add(BeneficiaryRelationshipRecord(owner_id=row.owner_id, account_id=account_id, person_id=row.person_id, relationship=row.relationship or "", accepted_at=_utc_naive(now), access_scope=row.access_scope))
         row.used = True
         row.status = "accepted" if accept else "declined"
         result = _invitation(row)
         db.session.commit()
         return result
+
+    def update_relationship_scope(self, owner_id: str, account_id: str, scope):
+        row = db.session.get(BeneficiaryRelationshipRecord, (owner_id, account_id))
+        if row is None:
+            raise ValueError("beneficiary relationship unavailable")
+        row.access_scope = scope.value
+        db.session.commit()
+        return BeneficiaryRelationship(row.owner_id, row.account_id, row.person_id, row.relationship, _aware(row.accepted_at), scope)
 
     def get_by_account_id(self, account_id: str) -> UserAccount | None:
         row = db.session.get(AccountRecord, account_id)
@@ -149,6 +177,7 @@ class SQLAlchemyUserRepository(UserRepository):
                 target_account_id=invitation.target_account_id,
                 relationship=invitation.relationship,
                 status=invitation.status,
+                access_scope=invitation.access_scope.value,
             ))
             db.session.commit()
         except IntegrityError:

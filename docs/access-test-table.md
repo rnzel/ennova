@@ -9,7 +9,7 @@ handout sample policy. All active contexts include entries for `e_maria`
 mentioned name `Secret`), `e_archive` (diary, tag `Archive`), and `e_letter`
 (letter titled `To my daughter`, tag `Letters`). Active registration includes
 `maria` and `nora`; death is triggered. Context variants only alter the noted
-fact. App-side names and tags are case-folded before they become Prolog facts.
+fact. App-side names and tags are case-folded before they become Prolog facts. Legacy policy acceptance rows use explicit `ALL_ENTRIES` scope facts; `MENTIONED_ONLY` checks persisted beneficiary account selections. Topics and extracted names do not satisfy the access-scope gate.
 The broader backend verification approach is documented in
 [`test-plan.md`](test-plan.md). The demo, grounded-Q&A, and entry-store tests
 share fictional diary data from `backend/scripts/maria_fixture.py`; this table
@@ -59,3 +59,37 @@ required SWI-Prolog installation. The bridge invokes a fixed executable argument
 list (`-f none`, quiet mode, the trusted rules file, and a fixed runner goal)
 with no shell. Input is read with Prolog `read_term/3` as data, each term is
 whitelisted before assertion, and input is never consulted as source.
+
+## Beneficiary scope acceptance cases
+
+The backend scope tests exercise these Prolog facts independently of legacy selector table fixtures:
+
+| Scope | Explicit saved beneficiary selection | Policy grant | Expected |
+|---|---:|---:|---|
+| `MENTIONED_ONLY` | yes | yes | allow |
+| `MENTIONED_ONLY` | no | yes | deny |
+| `ALL_ENTRIES` | no | yes | allow |
+| missing | either | yes | deny |
+| `ALL_ENTRIES` | no | explicit deny | deny |
+
+Letter recipients still pass through their existing recipient and release-date checks. Grounded-Q&A integration tests verify that only permitted entries appear in tool results for both scopes.
+
+## Letter release-status disclosure
+
+The Inbox includes only `released` results. A `not_yet` result may be disclosed to
+grounded Q&A only when an independent existence grant covers the letter; a
+release statement alone cannot reveal the letter's existence or date.
+
+| Policy | Recipient and scope | Today | Prolog status | Inbox |
+|---|---|---|---|---|
+| Release statement only | Intended recipient | Before release | none | omitted |
+| Existence grant plus release statement | Intended recipient | Before release | not_yet | omitted |
+| Existence grant plus release statement | Intended recipient | On release date | released if verbatim is allowed | listed |
+| Existence grant plus release statement | Intended recipient | After release date | released if verbatim is allowed | listed |
+| Release statement plus explicit deny | Intended recipient | On/after release | none | omitted |
+| Release statement | Different beneficiary, including `ALL_ENTRIES` | On/after release | none | omitted |
+| Any policy | Before death trigger or Prolog failure | On/after release | none/deny | omitted |
+
+These release-status cases are exercised by
+`backend/tests/test_prolog_access.py` and the authenticated Inbox route tests in
+`backend/tests/test_api.py`.

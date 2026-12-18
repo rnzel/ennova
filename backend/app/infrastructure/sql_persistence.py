@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 import json
 from uuid import uuid4
 
-from sqlalchemy import inspect, select, func
+from sqlalchemy import inspect, select, func, update
+from sqlalchemy.exc import IntegrityError
 
 from app.extensions import db
 from app.models.account_persistence import AccountRecord
@@ -11,6 +12,8 @@ from app.models.application_persistence import (
     AuditEventRecord, DiaryEntryMentionRecord, DiaryEntryNameRecord, DiaryEntryRecord, DiaryEntryTopicRecord, DerivedSummaryRecord, DerivedVersionRecord,
     OwnerConversationRecord, OwnerLifecycleRecord, OwnerQuestionRecord, PendingWritingReviewRecord,
     PolicyVersionRecord,
+    ReleasedLetterReadRecord,
+    TrusteeReportRecord,
 )
 from app.domain.diary import DiaryEntry, EntryRepository, LetterEntry, StoredEntry
 from app.domain.processing import ChainedEntry, EntryData
@@ -23,6 +26,12 @@ from app.domain.processing import DiffSegment
 
 def _aware(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _utc_naive(value):
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        raise ValueError("read timestamp must be timezone-aware.")
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _stored(row, *, mentions_enabled=True):
@@ -135,10 +144,44 @@ class SQLAlchemyApiState:
     def is_triggered(self, owner_id):
         return db.session.get(OwnerLifecycleRecord, owner_id) is not None
 
-    def trigger(self, owner_id):
-        if not self.is_triggered(owner_id):
-            db.session.add(OwnerLifecycleRecord(owner_id=owner_id, death_triggered_at=datetime.now(timezone.utc)))
-            db.session.commit()
+    def trigger(self, owner_id, triggered_at=None, audit_record=None):
+        try:
+            db.session.execute(
+                select(AccountRecord.account_id)
+                .where(AccountRecord.account_id == owner_id)
+                .with_for_update()
+            ).scalar_one()
+            if not self.is_triggered(owner_id):
+                db.session.add(OwnerLifecycleRecord(
+                    owner_id=owner_id,
+                    death_triggered_at=triggered_at or datetime.now(timezone.utc),
+                ))
+                db.session.execute(
+                    update(TrusteeReportRecord)
+                    .where(
+                        TrusteeReportRecord.owner_id == owner_id,
+                        TrusteeReportRecord.status == "pending",
+                    )
+                    .values(
+                        status="triggered",
+                        active_death_event_id=None,
+                        resolved_at=_utc_naive(triggered_at or datetime.now(timezone.utc)),
+                        resolved_by=owner_id,
+                    )
+                )
+                if audit_record is not None:
+                    db.session.add(AuditEventRecord(
+                        actor_id=audit_record.actor_id,
+                        owner_id=audit_record.owner_id,
+                        action=audit_record.action,
+                        status=audit_record.status,
+                        resource_id=audit_record.resource_id,
+                        created_at=audit_record.created_at,
+                    ))
+                db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
 
     def add_audit(self, record):
         db.session.add(AuditEventRecord(actor_id=record.actor_id, owner_id=record.owner_id,
@@ -163,6 +206,33 @@ class SQLAlchemySummaryStore:
             db.session.add(row)
         row.text, row.source_digest = artifact.text, artifact.source_digest
         db.session.commit()
+
+
+class SQLAlchemyReleasedLetterReadRepository:
+    """Persist idempotent, account-scoped Letter of Wishes read receipts."""
+
+    def is_read(self, owner_id, entry_id, account_id):
+        return db.session.get(
+            ReleasedLetterReadRecord, (owner_id, entry_id, account_id)
+        ) is not None
+
+    def mark_read(self, owner_id, entry_id, account_id, read_at):
+        if self.is_read(owner_id, entry_id, account_id):
+            return
+        row = ReleasedLetterReadRecord(
+            owner_id=owner_id,
+            entry_id=entry_id,
+            account_id=account_id,
+            read_at=_utc_naive(read_at),
+        )
+        db.session.add(row)
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            if self.is_read(owner_id, entry_id, account_id):
+                return
+            raise
 
 
 class SQLAlchemyDerivedVersionRepository:

@@ -43,6 +43,8 @@ class AppFacts:
     letters: tuple[tuple[str, str], ...] = ()
     letter_release_dates: tuple[tuple[str, date], ...] = ()
     letter_recipients: tuple[tuple[str, str], ...] = ()
+    beneficiary_scopes: tuple[tuple[str, str], ...] = ()
+    selected_beneficiaries: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         """Require immutable tuple containers for app-provided facts."""
@@ -54,6 +56,8 @@ class AppFacts:
             "letters",
             "letter_release_dates",
             "letter_recipients",
+            "beneficiary_scopes",
+            "selected_beneficiaries",
         ):
             if not isinstance(getattr(self, field_name), tuple):
                 raise TypeError(f"{field_name} must be a tuple.")
@@ -253,6 +257,12 @@ class PrologAccessBridge:
                 "entry_mentions("
                 f"{quote_prolog_atom(entry_id)}, {quote_prolog_atom(name.casefold())})."
             )
+        for person, scope in app_facts.beneficiary_scopes:
+            if scope not in ("MENTIONED_ONLY", "ALL_ENTRIES"):
+                raise ValueError("invalid beneficiary access scope")
+            terms.append(f"beneficiary_scope({quote_prolog_atom(person.casefold())}, {scope.lower()}).")
+        for entry_id, person in app_facts.selected_beneficiaries:
+            terms.append(f"entry_selected_for({quote_prolog_atom(entry_id)}, {quote_prolog_atom(person.casefold())}).")
         for entry_id, tag in app_facts.entry_tags:
             terms.append(
                 f"entry_tag({quote_prolog_atom(entry_id)}, "

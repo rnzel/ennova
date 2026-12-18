@@ -12,6 +12,7 @@ def build_app_facts(
     registered_people: tuple[str, ...],
     *,
     account_person_ids: tuple[tuple[str, str], ...] = (),
+    beneficiary_scopes: tuple[tuple[str, str], ...] = (),
     death_triggered: bool,
     policy_frozen: bool,
 ) -> AppFacts:
@@ -77,5 +78,12 @@ def build_app_facts(
             (record.entry.entry_id, record.entry.recipient)
             for record in records
             if isinstance(record.entry, LetterEntry)
+        ),
+        beneficiary_scopes=tuple((person.casefold(), scope) for person, scope in beneficiary_scopes),
+        selected_beneficiaries=tuple(
+            (record.entry.entry_id, person_id_by_account[account_id].casefold())
+            for record in records
+            for account_id in record.mentioned_account_ids
+            if account_id in person_id_by_account
         ),
     )

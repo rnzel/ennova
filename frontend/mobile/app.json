@@ -11,6 +11,7 @@
       "supportsTablet": false
     },
     "android": {
+      "package": "com.ennova",
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF",
@@ -32,10 +33,22 @@
           "resizeMode": "contain",
           "backgroundColor": "#F0F7F8"
         }
-      ]
+      ],
+      "expo-status-bar",
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "ea685800-a671-4f10-8130-7ce2a5e05b24"
+      }
     }
   }
 }

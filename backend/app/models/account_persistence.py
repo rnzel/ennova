@@ -43,6 +43,7 @@ class InvitationRecord(db.Model):
     target_account_id = db.Column(db.String(64), db.ForeignKey("accounts.account_id"), nullable=True)
     relationship = db.Column(db.String(64), nullable=True)
     status = db.Column(db.String(16), nullable=False, default="pending")
+    access_scope = db.Column(db.String(20), nullable=False, default="MENTIONED_ONLY")
 
 
 class BeneficiaryRelationshipRecord(db.Model):
@@ -53,3 +54,4 @@ class BeneficiaryRelationshipRecord(db.Model):
     person_id = db.Column(db.String(64), nullable=False)
     relationship = db.Column(db.String(64), nullable=False)
     accepted_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    access_scope = db.Column(db.String(20), nullable=False, default="MENTIONED_ONLY")

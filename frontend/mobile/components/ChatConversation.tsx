@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -34,12 +35,18 @@ export function ChatConversation({
   clearRejectedSession,
   compact = false,
   ownerId,
+  diaryOptions = [],
+  selectedDiaryId = '',
+  onSelectDiary,
 }: {
   role: ChatRole
   token: string | null
   clearRejectedSession: (error: unknown) => boolean
   compact?: boolean
   ownerId?: string
+  diaryOptions?: { id: string; label: string }[]
+  selectedDiaryId?: string
+  onSelectDiary?: (id: string) => void
 }) {
   const [question, setQuestion] = useState('')
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -47,6 +54,7 @@ export function ChatConversation({
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
   const [retryQuestion, setRetryQuestion] = useState('')
+  const [diaryPickerOpen, setDiaryPickerOpen] = useState(false)
   const listRef = useRef<ScrollViewInstance | null>(null)
   const nextMessageId = useRef(0)
 
@@ -111,6 +119,20 @@ export function ChatConversation({
         <View style={styles.titleBlock}>
           <Text style={styles.title}>{compact ? title : 'Ennova Chat'}</Text>
         </View>
+        {diaryOptions.length > 1 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Choose diary, current selection ${diaryOptions.find((option) => option.id === selectedDiaryId)?.label ?? 'My diary'}`}
+            accessibilityState={{ expanded: diaryPickerOpen }}
+            onPress={() => setDiaryPickerOpen(true)}
+            style={styles.diaryPickerButton}
+          >
+            <Text numberOfLines={1} style={styles.diaryPickerText}>
+              {diaryOptions.find((option) => option.id === selectedDiaryId)?.label ?? 'My diary'}
+            </Text>
+            <Text style={styles.diaryPickerArrow}>▾</Text>
+          </Pressable>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Start a new conversation"
@@ -128,6 +150,24 @@ export function ChatConversation({
           <Text style={styles.newConversationText}>New</Text>
         </Pressable>
       </View>
+
+      <Modal transparent visible={diaryPickerOpen} animationType="fade" onRequestClose={() => setDiaryPickerOpen(false)}>
+        <Pressable style={styles.pickerBackdrop} onPress={() => setDiaryPickerOpen(false)}>
+          <View style={styles.pickerMenu}>
+            {diaryOptions.map((option) => (
+              <Pressable
+                key={option.id || 'my-diary'}
+                accessibilityRole="button"
+                accessibilityState={{ selected: option.id === selectedDiaryId }}
+                onPress={() => { setDiaryPickerOpen(false); onSelectDiary?.(option.id) }}
+                style={styles.pickerOption}
+              >
+                <Text style={styles.pickerOptionText}>{option.label}{option.id === selectedDiaryId ? ' ✓' : ''}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </Pressable>
+      </Modal>
 
       <ScrollView
         ref={listRef}
@@ -262,8 +302,15 @@ const styles = StyleSheet.create({
   titleBlock: { flex: 1, gap: 3 },
   eyebrow: { color: colors.teal, fontSize: 10, fontWeight: '800', letterSpacing: 1.1 },
   title: { color: colors.navy, fontSize: 19, fontWeight: '800' },
+  diaryPickerButton: { maxWidth: '40%', minHeight: minimumTouchTarget, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.sm, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  diaryPickerText: { flexShrink: 1, color: colors.teal, fontSize: 12, fontWeight: '700' },
+  diaryPickerArrow: { color: colors.teal, fontSize: 14, fontWeight: '800' },
+  pickerBackdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.lg, backgroundColor: 'rgba(15, 34, 54, 0.35)' },
+  pickerMenu: { width: '100%', maxWidth: 360, padding: spacing.xs, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  pickerOption: { minHeight: minimumTouchTarget, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: 12 },
+  pickerOptionText: { color: colors.navy, fontSize: 14, fontWeight: '600' },
   newConversation: {
-    minWidth: minimumTouchTarget,
+    minWidth: 48,
     minHeight: minimumTouchTarget,
     alignItems: 'center',
     justifyContent: 'center',
@@ -287,7 +334,7 @@ const styles = StyleSheet.create({
   userRow: { justifyContent: 'flex-end' },
   assistantRow: { justifyContent: 'flex-start' },
   bubble: { maxWidth: '88%', gap: spacing.xs, padding: spacing.md, borderRadius: 18 },
-  userBubble: { backgroundColor: colors.navy, borderBottomRightRadius: 5 },
+  userBubble: { backgroundColor: colors.teal, borderBottomRightRadius: 5 },
   assistantBubble: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderBottomLeftRadius: 5 },
   userText: { color: colors.surface, fontSize: 14, lineHeight: 21 },
   assistantText: { color: colors.ink, fontSize: 14, lineHeight: 21 },

@@ -29,19 +29,25 @@ from app.services.api_state import AuditRecord, InMemoryApiState
 from app.services.auth_service import AuthService
 from app.services.diary_service import DiaryService
 from app.services.grounded_qa import GroundedQAService
+from app.services.released_letters import ReleasedLetterService
+from app.infrastructure.sql_dead_man_switch import DeadManSwitchService
 from app.services.owner_grounded_qa import OwnerGroundedQAService
 from app.infrastructure.sql_persistence import (
     SQLAlchemyApiState, SQLAlchemyEntryRepository, SQLAlchemyOwnerConversationStore,
     SQLAlchemySummaryStore, SQLAlchemyDerivedVersionRepository, SQLAlchemyPendingReviewRepository,
+    SQLAlchemyReleasedLetterReadRepository,
 )
 from app.services.writing_service import WritingService
 from app.routes import (
     ask_bp,
     auth_bp,
     death_bp,
+    dead_man_switch_bp,
     entries_bp,
+    inbox_bp,
     owner_ask_bp,
     policy_bp,
+    notifications_bp,
 )
 from app.routes.common import limiter
 from .config import BaseConfig, get_database_connect_args
@@ -64,6 +70,7 @@ def create_app(
     app.config.from_object(BaseConfig)
     if config_overrides:
         app.config.update(config_overrides)
+    app_clock = clock or (lambda: datetime.now(timezone.utc))
     if app.config.get("TESTING") and not app.config.get("SQLALCHEMY_DATABASE_URI"):
         app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite://"
     app.config["MAX_CONTENT_LENGTH"] = BaseConfig.MAX_CONTENT_LENGTH
@@ -78,7 +85,9 @@ def create_app(
     elif user_repository is None:
         if not isinstance(database_uri, str) or not database_uri.startswith("mysql+"):
             raise RuntimeError("MySQL DATABASE_URL is required for account storage.")
-        user_repository = SQLAlchemyUserRepository()
+        user_repository = SQLAlchemyUserRepository(clock=app_clock)
+    if isinstance(user_repository, SQLAlchemyUserRepository):
+        user_repository.bind_clock(app_clock)
 
     if isinstance(app.config.get("SQLALCHEMY_DATABASE_URI"), str) and app.config["SQLALCHEMY_DATABASE_URI"].startswith("mysql"):
         app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
@@ -103,11 +112,17 @@ def create_app(
     durable = not app.config.get("TESTING")
     entry_repository = entry_repository or (SQLAlchemyEntryRepository() if durable else InMemoryEntryRepository())
     api_state = api_state or (SQLAlchemyApiState() if durable else InMemoryApiState())
-    app_clock = clock or (lambda: datetime.now(timezone.utc))
     auth_service = AuthService(
         user_repository,
         clock=app_clock,
         jwt_secret=app.config.get("JWT_SECRET_KEY"),
+    )
+    persist_dead_switch_reports = (
+        not app.config.get("TESTING")
+        or str(app.config.get("SQLALCHEMY_DATABASE_URI", "")).startswith("sqlite:")
+    )
+    dead_man_switch_service = DeadManSwitchService(
+        app_clock, persist_reports=persist_dead_switch_reports
     )
     diary_service = DiaryService(entry_repository)
     derived_repository = SQLAlchemyDerivedVersionRepository()
@@ -150,9 +165,24 @@ def create_app(
             diary_service.list_entries(owner_id),
             auth_service.registered_person_ids(owner_id),
             account_person_ids=tuple(person_ids.items()),
+            beneficiary_scopes=tuple(
+                (relationship.person_id, relationship.access_scope.value)
+                for relationship in auth_repository.list_relationships_for_owner(owner_id)
+            ),
             death_triggered=api_state.is_triggered(owner_id),
             policy_frozen=api_state.is_triggered(owner_id),
         )
+
+    released_letter_service = ReleasedLetterService(
+        diary_service,
+        auth_service,
+        api_state,
+        facts,
+        bridge,
+        SQLAlchemyReleasedLetterReadRepository(),
+        today,
+        app_clock,
+    )
 
     app.extensions.update(
         {
@@ -162,6 +192,8 @@ def create_app(
             "derived_version_repository": derived_repository,
             "pending_review_repository": pending_review_repository,
             "api_state": api_state,
+            "dead_man_switch_service": dead_man_switch_service,
+            "released_letter_service": released_letter_service,
             "audit_record": AuditRecord,
             "clock": app_clock,
             "today": today,
@@ -248,10 +280,23 @@ def create_app(
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(entries_bp)
+    app.register_blueprint(inbox_bp)
     app.register_blueprint(policy_bp)
     app.register_blueprint(ask_bp)
     app.register_blueprint(owner_ask_bp)
     app.register_blueprint(death_bp)
+    app.register_blueprint(dead_man_switch_bp)
+    app.register_blueprint(notifications_bp)
+
+    @app.cli.command("dead-man-switch-check")
+    def dead_man_switch_check():
+        """Create due inactivity events and in-app notifications."""
+        result = app.extensions["dead_man_switch_service"].process_due_inactivity()
+        print(
+            "Dead Man's Switch check complete: "
+            f"{result['events_created']} events, "
+            f"{result['notifications_created']} in-app notifications."
+        )
 
     @app.get("/health")
     def health():

@@ -224,6 +224,7 @@ def test_duplicate_letter_titles_are_rejected_before_hash_chain_changes(
         owner_id,
         service.list_entries(owner_id),
         ("Maria",),
+        beneficiary_scopes=(("maria", "ALL_ENTRIES"),),
         death_triggered=True,
         policy_frozen=True,
     )

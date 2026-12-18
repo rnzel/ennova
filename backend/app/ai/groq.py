@@ -74,7 +74,7 @@ class GroqClient:
             "model": self._model,
             "messages": messages,
             "temperature": 0.1,
-            "max_completion_tokens": 512,
+            "max_completion_tokens": prompt.max_completion_tokens or 512,
             "timeout": max(0.001, deadline - time.monotonic()),
         }
         if tool_names:

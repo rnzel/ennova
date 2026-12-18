@@ -70,6 +70,9 @@ class UserRepository(ABC):
         """List accepted beneficiary links owned by an account."""
         return ()
 
+    def update_relationship_scope(self, owner_id: str, account_id: str, scope):
+        raise NotImplementedError
+
     def invitations_for_account(self, account_id: str) -> tuple[Invitation, ...]:
         return ()
 
@@ -114,7 +117,13 @@ class InMemoryUserRepository(UserRepository):
                     current.code_hash, current.owner_id, current.person_id,
                     current.expires_at, used=True, target_account_id=current.target_account_id,
                     relationship=current.relationship, status="accepted",
+                    access_scope=current.access_scope,
                 )
+                from .models import BeneficiaryRelationship
+                self._relationships.append(BeneficiaryRelationship(
+                    account.owner_id, account.account_id, account.person_id,
+                    "beneficiary", datetime.now(timezone.utc), current.access_scope,
+                ))
 
     def get_by_username(self, username: str) -> UserAccount | None:
         """Find an account by normalized username."""
@@ -139,9 +148,18 @@ class InMemoryUserRepository(UserRepository):
                 updated = replace(current, used=True, status="accepted" if accept else "declined")
                 self._invitations[i] = updated
                 if accept:
-                    self._relationships.append(BeneficiaryRelationship(current.owner_id, account_id, current.person_id, current.relationship or "", now))
+                    self._relationships.append(BeneficiaryRelationship(current.owner_id, account_id, current.person_id, current.relationship or "", now, current.access_scope))
                 return updated
         raise ValueError("invitation unavailable")
+
+    def update_relationship_scope(self, owner_id: str, account_id: str, scope):
+        from dataclasses import replace
+        with self._lock:
+            for index, link in enumerate(self._relationships):
+                if link.owner_id == owner_id and link.account_id == account_id:
+                    self._relationships[index] = replace(link, access_scope=scope)
+                    return self._relationships[index]
+        raise ValueError("beneficiary relationship unavailable")
 
     def get_by_account_id(self, account_id: str) -> UserAccount | None:
         """Find an account by opaque account identifier."""
@@ -214,6 +232,7 @@ class InMemoryUserRepository(UserRepository):
                     target_account_id=current.target_account_id,
                     relationship=current.relationship,
                     status="accepted",
+                    access_scope=current.access_scope,
                 )
                 return
         raise ValueError("invitation not found")

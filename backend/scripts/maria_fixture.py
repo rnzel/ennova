@@ -113,6 +113,7 @@ def build_maria_fixture() -> MariaFixture:
         OWNER_ID,
         records,
         (LETTER_RECIPIENT, "Nora"),
+        beneficiary_scopes=((LETTER_RECIPIENT.casefold(), "ALL_ENTRIES"), ("nora", "ALL_ENTRIES")),
         death_triggered=True,
         policy_frozen=True,
     )

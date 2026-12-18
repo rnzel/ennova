@@ -43,6 +43,9 @@ export default function NewEntryScreen({ kind: fixedKind }: { kind?: 'diary' | '
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState('')
   const [processedResult, setProcessedResult] = useState<ApiEntry | null>(null)
+  const [lightFixSuggestion, setLightFixSuggestion] = useState<string | null>(null)
+  const [suggestionMode, setSuggestionMode] = useState<'light_fix' | 'review'>('light_fix')
+  const [writingSuggestions, setWritingSuggestions] = useState<string[]>([])
   const [reviewResolution, setReviewResolution] = useState<'accepted' | 'rejected' | null>(null)
   const [retryEntryId, setRetryEntryId] = useState<string | null>(null)
   const [retryMode, setRetryMode] = useState<'light_fix' | 'review' | null>(null)
@@ -137,7 +140,7 @@ export default function NewEntryScreen({ kind: fixedKind }: { kind?: 'diary' | '
     router.replace('/(tabs)/journal')
   }
 
-  const save = async () => {
+  const save = async (confirmedLightFix?: string) => {
     if (savingRef.current || savedEntryRef.current || entrySaved) return
     const submittedFormSnapshot = currentFormSnapshot
     const body = content
@@ -175,6 +178,27 @@ export default function NewEntryScreen({ kind: fixedKind }: { kind?: 'diary' | '
       return
     }
 
+    if ((writingMode === 'Light fix' || writingMode === 'Review') && confirmedLightFix === undefined) {
+      Keyboard.dismiss()
+      savingRef.current = true
+      setIsSaving(true)
+      try {
+        const preview = await apiRequest<WritingModeResult>('/writing-mode-preview', {
+          method: 'POST', token: accessToken, body: { content: body, writing_mode: writingMode === 'Review' ? 'review' : 'light_fix' },
+        })
+        setSuggestionMode(writingMode === 'Review' ? 'review' : 'light_fix')
+        setWritingSuggestions(preview.suggestions ?? [])
+        setLightFixSuggestion(preview.processed_content ?? '')
+      } catch (caught) {
+        clearRejectedSession(caught)
+        setError(caught instanceof ApiError ? caught.message : 'The AI edit could not be prepared. Try again.')
+      } finally {
+        savingRef.current = false
+        setIsSaving(false)
+      }
+      return
+    }
+
     const entryId = trimmedTitle
       .toLowerCase()
       .normalize('NFKD')
@@ -196,6 +220,7 @@ export default function NewEntryScreen({ kind: fixedKind }: { kind?: 'diary' | '
           kind: entryKind,
           content: body,
           writing_mode: submittedMode,
+          ...(confirmedLightFix !== undefined ? { processed_content: confirmedLightFix } : {}),
           ...(entryKind === 'diary' ? { mentioned_account_ids: mentionedAccountIds } : {}),
           ...(entryKind === 'letter'
             ? {
@@ -210,6 +235,7 @@ export default function NewEntryScreen({ kind: fixedKind }: { kind?: 'diary' | '
       markFormSaved(submittedFormSnapshot)
       setEntrySaved(true)
       setProcessedResult(created)
+      if (confirmedLightFix !== undefined) setLightFixSuggestion(null)
       try {
         await refreshEntries()
       } catch (refreshError) {
@@ -333,6 +359,15 @@ export default function NewEntryScreen({ kind: fixedKind }: { kind?: 'diary' | '
       mentionedAccountIds={mentionedAccountIds}
       onChangeMentionedAccountIds={setMentionedAccountIds}
       writingMode={writingMode}
+      lightFixSuggestion={lightFixSuggestion}
+      suggestionMode={suggestionMode}
+      writingSuggestions={writingSuggestions}
+      onBackToEdit={() => setLightFixSuggestion(null)}
+      onConfirmLightFix={() => {
+        const suggestion = lightFixSuggestion
+        if (suggestion === null) return
+        void save(suggestion)
+      }}
     />
   )
 }
@@ -370,6 +405,11 @@ type EntryComposerProps = {
   mentionedAccountIds: string[]
   onChangeMentionedAccountIds: (accountIds: string[]) => void
   writingMode: WritingMode
+  lightFixSuggestion: string | null
+  suggestionMode: 'light_fix' | 'review'
+  writingSuggestions: string[]
+  onBackToEdit: () => void
+  onConfirmLightFix: () => void
 }
 
 function EntryComposer({
@@ -405,6 +445,11 @@ function EntryComposer({
   mentionedAccountIds,
   onChangeMentionedAccountIds,
   writingMode,
+  lightFixSuggestion,
+  suggestionMode,
+  writingSuggestions,
+  onBackToEdit,
+  onConfirmLightFix,
 }: EntryComposerProps) {
   const [modePickerVisible, setModePickerVisible] = useState(false)
   const [letterSaveVisible, setLetterSaveVisible] = useState(false)
@@ -495,14 +540,14 @@ function EntryComposer({
               <Text accessibilityLabel="Processed entry text" style={styles.diaryProcessedText}>
                 {processedResult.processed_content}
               </Text>
-              {processedResult.writing_mode === 'review' ? <Text style={styles.diaryReviewNote}>Pending review. Your original is unchanged.</Text> : null}
+              {processedResult.writing_mode === 'review' && processedResult.pending ? <Text style={styles.diaryReviewNote}>Your original is unchanged.</Text> : null}
               {processedResult.suggestions?.map((item, index) => <Text key={`${index}-${item}`} style={styles.diaryReviewNote}>{item}</Text>)}
-              {processedResult.writing_mode === 'review' && !reviewResolution ? <View style={styles.reviewActions}>
+              {processedResult.writing_mode === 'review' && processedResult.pending && !reviewResolution ? <View style={styles.reviewActions}>
                 <Pressable accessibilityRole="button" accessibilityLabel="Accept review" disabled={isSaving} onPress={onAcceptReview} style={styles.diaryContinue}><Text style={styles.diaryContinueText}>{isSaving ? 'Saving…' : 'Accept proposal'}</Text></Pressable>
                 <Pressable accessibilityRole="button" accessibilityLabel="Reject review" disabled={isSaving} onPress={onRejectReview} style={styles.diaryContinue}><Text style={styles.diaryContinueText}>{isSaving ? 'Saving…' : 'Reject'}</Text></Pressable>
               </View> : null}
               {reviewResolution ? <Text accessibilityRole="alert" style={styles.diaryReviewNote}>Review {reviewResolution}.</Text> : null}
-              {processedResult.writing_mode === 'review' && reviewResolution ? <Pressable accessibilityRole="button" accessibilityLabel="Continue after review" onPress={onContinue} style={styles.diaryContinue}><Text style={styles.diaryContinueText}>Continue</Text></Pressable> : null}
+              {processedResult.writing_mode === 'review' && (!processedResult.pending || reviewResolution) ? <Pressable accessibilityRole="button" accessibilityLabel="Continue after review" onPress={onContinue} style={styles.diaryContinue}><Text style={styles.diaryContinueText}>Continue</Text></Pressable> : null}
               {processedResult.writing_mode !== 'review' ? <Pressable accessibilityRole="button" accessibilityLabel="Continue with light fix" onPress={onContinue} style={styles.diaryContinue}><Text style={styles.diaryContinueText}>Continue</Text></Pressable> : null}
             </View>
           ) : null}
@@ -589,6 +634,16 @@ function EntryComposer({
         onStay={onStayInEditor}
         visible={discardModalVisible}
       />
+      <LightFixReviewModal
+        suggestion={lightFixSuggestion ?? ''}
+        mode={suggestionMode}
+        suggestions={writingSuggestions}
+        visible={lightFixSuggestion !== null}
+        isSaving={isSaving}
+        error={error}
+        onBack={onBackToEdit}
+        onConfirm={onConfirmLightFix}
+      />
     </AppScreen>
   )
 }
@@ -645,6 +700,50 @@ function DiscardChangesModal({
             </View>
           </View>
         </ScrollView>
+      </View>
+    </Modal>
+  )
+}
+
+function LightFixReviewModal({
+  suggestion,
+  mode,
+  suggestions,
+  visible,
+  isSaving,
+  error,
+  onBack,
+  onConfirm,
+}: {
+  suggestion: string
+  mode: 'light_fix' | 'review'
+  suggestions: string[]
+  visible: boolean
+  isSaving: boolean
+  error: string
+  onBack: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <Modal animationType="fade" onRequestClose={onBack} presentationStyle="overFullScreen" statusBarTranslucent transparent visible={visible}>
+      <View style={styles.lightFixBackdrop}>
+        <View accessibilityViewIsModal style={styles.lightFixModal} testID="light-fix-review-modal">
+          <Text accessibilityRole="header" style={styles.letterModalTitle}>{mode === 'review' ? 'Review AI Suggestions' : 'Review Your Entry'}</Text>
+          <Text style={styles.letterModalDescription}>Original entry stays unchanged. Inspect the AI edited version before saving.</Text>
+          <ScrollView style={styles.lightFixSuggestionScroll} contentContainerStyle={styles.lightFixSuggestionContent}>
+            <Text selectable style={styles.diaryProcessedText}>{suggestion}</Text>
+          </ScrollView>
+          {suggestions.map((item, index) => <Text key={`${index}-${item}`} style={styles.diaryReviewNote}>{item}</Text>)}
+          {error ? <Text accessibilityRole="alert" style={styles.modalError}>{error}</Text> : null}
+          <View style={styles.letterModalActions}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Back to Edit" disabled={isSaving} onPress={onBack} style={styles.diaryCancel}>
+              <Text style={styles.diaryCancelText}>Back to Edit</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Continue & Save" disabled={isSaving} onPress={onConfirm} style={styles.diarySave}>
+              <Text style={styles.diarySaveText}>{isSaving ? 'Saving…' : 'Continue & Save'}</Text>
+            </Pressable>
+          </View>
+        </View>
       </View>
     </Modal>
   )
@@ -858,7 +957,6 @@ function MentionPeopleModal({
         <Pressable accessibilityRole="button" accessibilityLabel="Close mention people" onPress={onClose} style={StyleSheet.absoluteFill} />
         <View accessibilityViewIsModal style={styles.mentionModal} testID="mention-people-modal">
           <Text accessibilityRole="header" style={styles.letterModalTitle}>Mention people</Text>
-          <Text style={styles.letterModalDescription}>Select beneficiaries to mention in this diary entry.</Text>
           {!accessToken ? <Text style={styles.fieldHelp}>Sign in to select people.</Text> : null}
           {loading ? <Text style={styles.fieldHelp}>Loading people…</Text> : null}
           {loadError ? <Text accessibilityRole="alert" style={styles.modalError}>{loadError}</Text> : null}
@@ -887,7 +985,7 @@ function MentionPeopleModal({
             })}
           </ScrollView>
           <View style={styles.letterModalActions}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Done selecting mentions" onPress={onClose} style={styles.diarySave}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Done selecting mentions" onPress={onClose} style={[styles.diarySave, styles.mentionDone]}>
               <Text style={styles.diarySaveText}>Done</Text>
             </Pressable>
           </View>
@@ -969,6 +1067,35 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     backgroundColor: 'rgba(13, 25, 48, 0.48)',
   },
+  lightFixBackdrop: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.md,
+    backgroundColor: 'rgba(13, 25, 48, 0.48)',
+  },
+  lightFixModal: {
+    width: '100%',
+    alignSelf: 'center',
+    maxWidth: 500,
+    maxHeight: '86%',
+    gap: spacing.sm,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 20,
+    backgroundColor: colors.surface,
+  },
+  lightFixSuggestionScroll: {
+    flexGrow: 0,
+    maxHeight: '64%',
+    padding: spacing.sm,
+    borderRadius: 12,
+    backgroundColor: colors.canvas,
+  },
+  lightFixSuggestionContent: {
+    paddingVertical: spacing.xs,
+  },
   mentionModalBackdrop: {
     flex: 1,
     alignItems: 'center',
@@ -986,6 +1113,9 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     borderRadius: 20,
     backgroundColor: colors.surface,
+  },
+  mentionDone: {
+    alignSelf: 'flex-end',
   },
   letterModalScroll: {
     flexGrow: 0,
@@ -1295,7 +1425,8 @@ const styles = StyleSheet.create({
   },
   modeBackdrop: {
     flex: 1,
-    justifyContent: 'flex-end',
+    alignItems: 'center',
+    justifyContent: 'center',
     padding: spacing.md,
     backgroundColor: 'rgba(13, 25, 48, 0.40)',
   },
@@ -1347,6 +1478,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   modeSheet: {
+    width: '100%',
+    maxWidth: 460,
     gap: 8,
     padding: spacing.md,
     borderRadius: 18,

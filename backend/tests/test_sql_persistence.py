@@ -13,6 +13,7 @@ from app.extensions import db
 from app.infrastructure.sql_persistence import (
     SQLAlchemyApiState, SQLAlchemyEntryRepository, SQLAlchemyOwnerConversationStore,
     SQLAlchemySummaryStore, SQLAlchemyDerivedVersionRepository, SQLAlchemyPendingReviewRepository,
+    SQLAlchemyReleasedLetterReadRepository,
 )
 from app.models import AccountRecord
 from app.ai.model_summaries import SummaryArtifact
@@ -26,6 +27,9 @@ from app.models.application_persistence import (
     DiaryEntryRecord,
     DiaryEntryTopicRecord,
     DerivedVersionRecord,
+    InactivityEventRecord,
+    NotificationAttemptRecord,
+    InAppNotificationRecord,
     PendingWritingReviewRecord,
 )
 from app.domain.writing_modes import DerivedVersion, ReviewSuggestion
@@ -82,6 +86,32 @@ def test_letter_release_date_tags_and_hash_round_trip(sql_app):
         assert db.session.get(DiaryEntryRecord, ("owner-a", "letter-1")).letter_status == "private"
         assert loaded.entry.tags == ("family",)
         assert verify_hash_chain(tuple(x.chain_entry for x in repo.list_for_owner("owner-a")))
+
+
+def test_released_letter_read_receipt_is_idempotent_and_recipient_scoped(sql_app):
+    with sql_app.app_context():
+        db.session.add(AccountRecord(
+            account_id="recipient-a", username="maria", email="maria@example.test",
+            owner_id="owner-a", person_id="maria", role="beneficiary",
+            password_hash="test-hash",
+        ))
+        db.session.commit()
+        DiaryService(SQLAlchemyEntryRepository()).add_letter_entry(
+            "owner-a",
+            "letter-1",
+            "A fictional note.",
+            "To Maria",
+            "maria",
+            datetime(2040, 5, 1, 12, 0, tzinfo=timezone.utc),
+            release_date=date(2040, 5, 1),
+        )
+        repository = SQLAlchemyReleasedLetterReadRepository()
+        read_at = datetime(2040, 5, 1, 12, 0, tzinfo=timezone.utc)
+        assert repository.is_read("owner-a", "letter-1", "recipient-a") is False
+        repository.mark_read("owner-a", "letter-1", "recipient-a", read_at)
+        repository.mark_read("owner-a", "letter-1", "recipient-a", read_at)
+        assert repository.is_read("owner-a", "letter-1", "recipient-a") is True
+        assert repository.is_read("owner-a", "letter-1", "owner-a") is False
 
 
 def test_mentioned_account_ids_round_trip_and_are_immutable(sql_app):
@@ -337,4 +367,60 @@ def test_forward_migrations_apply_to_disposable_sqlite():
         tables = set(inspect(connection).get_table_names())
     assert {"accounts", "invitations", "diary_entries", "policy_versions",
             "owner_conversations", "audit_events", "diary_entry_mentions",
-            "derived_versions", "pending_writing_reviews"}.issubset(tables)
+            "derived_versions", "pending_writing_reviews",
+            "in_app_notifications"}.issubset(tables)
+
+
+def test_in_app_notification_migration_backfills_existing_attempts(sql_app):
+    with sql_app.app_context():
+        db.session.add(AccountRecord(
+            account_id="trustee-a",
+            username="trustee",
+            email="trustee@example.test",
+            owner_id="owner-a",
+            person_id="trustee",
+            role="beneficiary",
+            password_hash="test-hash",
+        ))
+        timestamp = datetime(2040, 5, 1, tzinfo=timezone.utc)
+        db.session.add(InactivityEventRecord(
+            event_id="event-legacy",
+            owner_id="owner-a",
+            baseline_at=timestamp,
+            threshold_at=timestamp,
+            notified_at=timestamp,
+        ))
+        db.session.add(NotificationAttemptRecord(
+            notification_id="notice-legacy",
+            event_id="event-legacy",
+            owner_id="owner-a",
+            recipient_account_id="trustee-a",
+            notification_type="trustee_inactivity",
+            status="submitted",
+            attempts=1,
+        ))
+        db.session.commit()
+        InAppNotificationRecord.__table__.drop(db.engine)
+        db.session.remove()
+
+        migration_path = (
+            Path(__file__).parents[1]
+            / "migrations"
+            / "versions"
+            / "20261215_01_in_app_notifications.py"
+        )
+        spec = importlib.util.spec_from_file_location(
+            "in_app_notifications_migration", migration_path
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with db.engine.begin() as connection:
+            context = MigrationContext.configure(connection)
+            with Operations.context(context):
+                module.upgrade()
+
+        notification = db.session.get(InAppNotificationRecord, "notice-legacy")
+        assert notification is not None
+        assert notification.recipient_account_id == "trustee-a"
+        assert notification.notification_type == "trustee_inactivity"
+        assert notification.created_at.replace(tzinfo=timezone.utc) == timestamp

@@ -7,7 +7,59 @@ export type ApiAccount = {
   email: string
   owner_id: string
   person_id: string | null
-  role: 'owner' | 'beneficiary'
+  role: 'owner' | 'beneficiary' | 'trustee'
+}
+
+export type DeadManSwitchStatus = {
+  status: 'active' | 'check_in_overdue' | 'trustee_notified' | 'report_pending' | 'legacy_mode'
+  last_check_in_at: string | null
+  activation_at: string
+  next_deadline_at: string
+  threshold_days: 7
+  trustee_account_id: string | null
+  trustee_username: string | null
+  death_triggered_at: string | null
+  pending_report: TrusteeReport | null
+  reports: TrusteeReport[]
+}
+
+export type TrusteeReport = {
+  report_id: string
+  event_id: string
+  owner_id: string
+  trustee_account_id: string
+  response_type: 'owner_safe' | 'unable_to_contact' | 'death_confirmation'
+  details: string | null
+  submitted_at: string
+  status: 'received' | 'pending' | 'resolved' | 'triggered'
+  resolved_at: string | null
+  resolved_by: string | null
+  resolution: string | null
+}
+
+export type InAppNotification = {
+  notification_id: string
+  notification_type: 'owner_inactivity' | 'trustee_inactivity' | 'trustee_owner_recovered'
+  title: string
+  body: string
+  owner_id: string
+  destination: '/settings' | '/trustee'
+  created_at: string
+  read_at: string | null
+}
+
+export type InAppNotificationList = {
+  notifications: InAppNotification[]
+  unread_count: number
+}
+
+export type TrusteeAssignment = {
+  owner_id: string
+  owner_username: string
+  status: 'active' | 'check_in_overdue' | 'trustee_notified' | 'report_pending' | 'legacy_mode'
+  last_check_in_at: string | null
+  next_deadline_at: string | null
+  report: TrusteeReport | null
 }
 
 export type OwnerRegistrationRequest = {
@@ -28,6 +80,7 @@ export type LoginResponse = {
 export type ApiEntry = {
   entry_id: string
   title?: string
+  preview?: string
   kind: 'diary' | 'letter'
   created_at: string
   topics: string[]
@@ -70,6 +123,26 @@ export type ApiEntryDetail = ApiEntry & {
   mentioned_account_ids?: string[]
 }
 
+export type ReleasedLetterSummary = {
+  owner_id: string
+  entry_id: string
+  title: string
+  sender_name: string
+  release_date: string
+  read: boolean
+  kind: 'letter_of_wishes'
+  disclaimer: string
+}
+
+export type ReleasedLetterDetail = ReleasedLetterSummary & {
+  content: string
+}
+
+export type ReleasedLetterList = {
+  letters: ReleasedLetterSummary[]
+  unread_count: number
+}
+
 export type WritingModeResult = Pick<ApiEntry, 'writing_mode' | 'processed_content' | 'changes' | 'suggestions' | 'pending' | 'review_id' | 'derived_version_id'>
 
 export type PolicyUpdateResponse = {
@@ -97,11 +170,13 @@ export type InvitationResponse = {
   invitation_code: string
   person_id: string
   expires_at: string
+  access_scope: BeneficiaryAccessScope
 }
 
 export type AccountSearchResult = { account_id: string; username: string; display_name: string }
-export type BeneficiaryRecipient = { recipient_id: string; account_id: string; username: string; relationship: string | null }
-export type InvitationStatusItem = { invitation_id: string; username?: string; owner_username?: string; person_id?: string; relationship: string | null; status: string; expires_at: string }
+export type BeneficiaryAccessScope = 'MENTIONED_ONLY' | 'ALL_ENTRIES'
+export type BeneficiaryRecipient = { recipient_id: string; account_id: string; username: string; relationship: string | null; access_scope: BeneficiaryAccessScope }
+export type InvitationStatusItem = { invitation_id: string; username?: string; owner_username?: string; person_id?: string; relationship: string | null; access_scope?: BeneficiaryAccessScope; status: string; expires_at: string }
 
 export class ApiError extends Error {
   status: number
@@ -287,5 +362,45 @@ export async function apiRequest<T>(path: string, options: ApiOptions = {}): Pro
   } finally {
     clearTimeout(timeout)
   }
+}
+
+export function fetchReleasedLetters(token: string): Promise<ReleasedLetterList> {
+  return apiRequest<ReleasedLetterList>('/inbox/letters', { token })
+}
+
+export function fetchReleasedLetter(
+  token: string,
+  ownerId: string,
+  entryId: string,
+): Promise<ReleasedLetterDetail> {
+  return apiRequest<ReleasedLetterDetail>(
+    `/inbox/letters/${encodeURIComponent(ownerId)}/${encodeURIComponent(entryId)}`,
+    { token },
+  )
+}
+
+export function markReleasedLetterRead(
+  token: string,
+  ownerId: string,
+  entryId: string,
+): Promise<{ status: 'read' }> {
+  return apiRequest<{ status: 'read' }>(
+    `/inbox/letters/${encodeURIComponent(ownerId)}/${encodeURIComponent(entryId)}/read`,
+    { method: 'POST', token },
+  )
+}
+
+export function fetchNotifications(token: string): Promise<InAppNotificationList> {
+  return apiRequest<InAppNotificationList>('/notifications', { token })
+}
+
+export function markNotificationRead(
+  token: string,
+  notificationId: string,
+): Promise<{ status: 'read' }> {
+  return apiRequest<{ status: 'read' }>(
+    `/notifications/${encodeURIComponent(notificationId)}/read`,
+    { method: 'POST', token },
+  )
 }
 

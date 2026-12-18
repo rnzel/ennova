@@ -1,76 +1,109 @@
 // Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
 // Paradigm: Functional (intro UI)
 
-import { router } from 'expo-router'
+import { router, useFocusEffect } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
-import { ScrollView, StyleSheet, Text, View } from 'react-native'
-import { SafeAreaView } from 'react-native-safe-area-context'
+import { useCallback } from 'react'
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native'
+import { AppScreen } from '@/components/AppScreen'
 import { ActionButton } from '@/components/ActionButton'
 import { Brand } from '@/components/Brand'
 import { colors, spacing } from '@/constants/theme'
+import { useAuth } from '@/context/AuthProvider'
 
 export default function IndexRoute() {
+  const { accessToken, isLoading } = useAuth()
+
+  useFocusEffect(useCallback(() => {
+    if (accessToken) router.replace('/(tabs)')
+  }, [accessToken]))
+
+  if (isLoading || accessToken) {
+    return (
+      <AppScreen>
+        <View style={styles.loading}>
+          <ActivityIndicator color={colors.teal} size="large" />
+          <Text style={styles.loadingText}>Opening your vault…</Text>
+        </View>
+      </AppScreen>
+    )
+  }
+
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <StatusBar style="light" />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <Brand light />
-        <View style={styles.hero}>
-          <Text style={styles.eyebrow}>A PRIVATE PLACE FOR YOUR STORY</Text>
+    <>
+      <StatusBar style="dark" />
+      <AppScreen>
+        <View style={styles.heroCard}>
+          <View style={styles.brandRow}>
+            <Brand />
+          </View>
           <Text style={styles.headline}>Keep your memories yours.</Text>
           <Text style={styles.description}>
             Write privately, decide what may be shared, and leave clear guidance for the people who
             matter to you.
           </Text>
           <ActionButton
-            label="Get started"
+            label="Get Started"
             onPress={() => router.push('/login')}
             style={styles.action}
+            labelStyle={styles.actionLabel}
           />
         </View>
-        <View style={styles.promise}>
-          <Text style={styles.promiseNumber}>01</Text>
-          <Text style={styles.promiseText}>Privacy and access rules belong to the owner.</Text>
-        </View>
-      </ScrollView>
-    </SafeAreaView>
+      </AppScreen>
+    </>
   )
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
+  loading: {
     flex: 1,
-    backgroundColor: colors.navy,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
   },
-  content: {
-    flexGrow: 1,
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.lg,
+  loadingText: {
+    color: colors.muted,
+    fontSize: 13,
   },
-  hero: {
+  brandRow: {
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  heroCard: {
     flexGrow: 1,
     justifyContent: 'center',
-    gap: 14,
-    paddingVertical: spacing.xl,
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 18,
+    backgroundColor: colors.surface,
+  },
+  iconWrap: {
+    width: 56,
+    height: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 16,
+    backgroundColor: colors.cyan,
   },
   eyebrow: {
-    color: '#A5E8E2',
+    color: colors.teal,
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 1.4,
   },
   headline: {
     maxWidth: 380,
-    color: colors.surface,
-    fontSize: 38,
+    color: colors.navy,
+    fontSize: 34,
     fontWeight: '700',
     letterSpacing: -1,
-    lineHeight: 44,
+    lineHeight: 40,
   },
   description: {
     maxWidth: 420,
-    color: '#D1E6EA',
+    color: colors.muted,
     fontSize: 14,
     lineHeight: 21,
   },
@@ -78,30 +111,39 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     minWidth: 150,
     marginTop: 10,
+    backgroundColor: colors.teal,
+    borderColor: colors.teal,
   },
-  promise: {
+  actionLabel: {
+    color: colors.surface,
+  },
+  promiseCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingTop: spacing.md,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(234, 255, 255, 0.2)',
+    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 14,
+    backgroundColor: colors.surface,
   },
   promiseNumber: {
     width: 30,
     height: 30,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: 'rgba(219, 255, 252, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
     borderRadius: 9,
-    color: '#B9F1EB',
+    backgroundColor: colors.cyan,
+  },
+  promiseNumberText: {
+    color: colors.teal,
     fontSize: 10,
-    lineHeight: 28,
-    textAlign: 'center',
+    fontWeight: '800',
   },
   promiseText: {
     flex: 1,
-    color: '#C6E5E8',
+    color: colors.muted,
     fontSize: 11,
+    lineHeight: 16,
   },
 })

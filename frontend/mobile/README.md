@@ -43,16 +43,35 @@ and verified entry citations. Conversation messages remain in the active screen
 session, and follow-up context is temporary server memory rather than persisted
 chat history.
 
-JWT access tokens are currently held only in React memory. They are cleared when
-the app restarts or the user signs out, and this session is not persistent.
-The app does not log passwords, tokens, or diary content.
+JWT access tokens are stored with the platform secure-storage service and
+restored when the app opens. Tokens expire after seven days and are cleared on
+sign out or after an unauthorized response. Permission-denied responses do not
+end the session. The app does not log passwords, tokens, or diary content.
+
+## Dead Man’s Switch notifications
+
+The Owner settings screen requires an assigned registered Trustee before it
+allows check-in. The threshold is seven consecutive days, a project design
+decision rather than a handout requirement. Only the authenticated Owner can
+check in or use the confirmation-protected testing-only Death Trigger.
+
+Check-in alerts and Owner-recovery updates are saved by the backend and shown
+on the in-app Notifications page. The Home screen badge reflects unread alerts;
+each account sees only its own notifications. The separate Inbox remains for
+released Letters of Wishes.
+
+The backend scheduler is external. Configure a periodic job to run
+`flask --app run.py dead-man-switch-check` from `backend/`; do not rely on the
+mobile app being open to detect inactivity. See
+[`docs/dead-man-switch.md`](../../docs/dead-man-switch.md) for the separation
+between inactivity, Trustee attestations, and Death Trigger activation.
 
 ## Structure
 
 - `app/` - Expo Router routes and layouts
 - `components/` - Shared mobile UI components
 - `constants/theme.ts` - App colors and spacing
-- `context/AppDataProvider.tsx` - In-memory preview state
+- `context/AppDataProvider.tsx` - Shared API-backed notification/Inbox state and in-memory preview state
 - `data/mockData.ts` - Fictional preview entries
 
 The current frontend combines API-backed owner login, entry, and policy surfaces

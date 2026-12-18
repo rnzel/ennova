@@ -151,7 +151,8 @@ def test_letter_recipients_are_verified_owner_scoped_and_finalization_requires_c
         "recipient_id": "maria",
         "account_id": beneficiary_account_id,
         "username": "maria_letter_recipient",
-        "relationship": None,
+        "relationship": "beneficiary",
+        "access_scope": "MENTIONED_ONLY",
     }]
     assert client.get("/auth/beneficiaries", headers=auth(other_owner_token)).get_json()["results"] == []
 
@@ -300,6 +301,40 @@ def test_entry_writing_modes_return_separate_results_and_keep_original_unchanged
     assert client.get("/entries/mode-light", headers=auth(token)).get_json()["content"] == original
 
 
+def test_light_fix_preview_does_not_save_and_confirmation_persists_original_and_derived_text():
+    model = FakeModelClient((ModelResponse('{"content":"A corrected note.","suggestions":[]}'),))
+    app, _ = build_app(model_client=model)
+    client = app.test_client()
+    token = register_owner(client)
+    original = "  teh original note  "
+
+    preview = client.post("/writing-mode-preview", headers=auth(token), json={"content": original})
+    assert preview.status_code == 200
+    assert preview.get_json() == {"writing_mode": "light_fix", "processed_content": "A corrected note."}
+    assert client.get("/entries", headers=auth(token)).get_json()["entries"] == []
+
+    saved = client.post("/entries", headers=auth(token), json={
+        "entry_id": "confirmed-light-fix", "kind": "diary", "content": original,
+        "writing_mode": "light_fix", "processed_content": preview.get_json()["processed_content"],
+    })
+    assert saved.status_code == 201
+    assert saved.get_json()["processed_content"] == "A corrected note."
+
+    detail = client.get("/entries/confirmed-light-fix", headers=auth(token)).get_json()
+    assert detail["content"] == original
+    assert detail["writing_mode"] == "light_fix"
+    assert detail["processed_content"] == "A corrected note."
+
+
+def test_light_fix_preview_failure_does_not_create_an_entry():
+    app, _ = build_app(model_client=FakeModelClient(()))
+    client = app.test_client()
+    token = register_owner(client)
+    failed = client.post("/writing-mode-preview", headers=auth(token), json={"content": "Original text."})
+    assert failed.status_code == 503
+    assert client.get("/entries", headers=auth(token)).get_json()["entries"] == []
+
+
 def test_review_api_persists_and_enforces_one_way_owner_scoped_resolution():
     model = FakeModelClient((ModelResponse('{"content":"Proposed text.","suggestions":["Fix punctuation."]}'),))
     app, _ = build_app(model_client=model)
@@ -430,9 +465,10 @@ def test_entry_mentions_are_existing_account_ids_hash_bound_and_do_not_create_re
     app, _ = build_app()
     client = app.test_client()
     owner_token = register_owner(client)
-    target_token = register_another_owner(client, "mentioned_account")
-    target = client.get("/auth/me", headers=auth(target_token)).get_json()
+    unrelated_token = register_another_owner(client, "mentioned_account")
     owner = client.get("/auth/me", headers=auth(owner_token)).get_json()
+    register_verified_recipient(client, owner_token, "maria", "linked_mentioned_account")
+    target = client.get("/auth/beneficiaries", headers=auth(owner_token)).get_json()["results"][0]
     response = client.post("/entries", headers=auth(owner_token), json={
         "entry_id": "mentioned-entry", "kind": "diary", "content": "A private note.",
         "mentioned_account_ids": [target["account_id"]],
@@ -447,12 +483,14 @@ def test_entry_mentions_are_existing_account_ids_hash_bound_and_do_not_create_re
     assert record.mentioned_account_ids == (target["account_id"],)
     assert ("mentioned_account_id", target["account_id"]) in record.chain_entry.entry.metadata
     with app.app_context():
-        assert app.extensions["auth_service"]._repository.list_relationships_for_owner(owner["account_id"]) == ()
-    denied = client.post("/ask", headers=auth(target_token), json={
+        links = app.extensions["auth_service"]._repository.list_relationships_for_owner(owner["account_id"])
+        assert tuple(link.account_id for link in links) == (target["account_id"],)
+    denied = client.post("/ask", headers=auth(unrelated_token), json={
         "owner_id": owner["account_id"], "question": "What does the note say?",
     })
     assert denied.status_code == 403
-    for invalid in (["unknown-account"], [target["account_id"], target["account_id"]], [owner["account_id"]]):
+    unrelated = client.get("/auth/me", headers=auth(unrelated_token)).get_json()
+    for invalid in (["unknown-account"], [target["account_id"], target["account_id"]], [owner["account_id"]], [unrelated["account_id"]]):
         rejected = client.post("/entries", headers=auth(owner_token), json={
             "entry_id": "invalid-mention", "kind": "diary", "content": "A private note.",
             "mentioned_account_ids": invalid,
@@ -477,7 +515,9 @@ def test_owner_entry_detail_returns_original_content_and_supported_letter_metada
 
     listing = client.get("/entries", headers=auth(token)).get_json()["entries"]
     assert all("content" not in item for item in listing)
-    assert next(item for item in listing if item["entry_id"] == "original-diary")["title"] == "A real diary title"
+    diary_listing = next(item for item in listing if item["entry_id"] == "original-diary")
+    assert diary_listing["title"] == "A real diary title"
+    assert diary_listing["preview"] == diary_content
     diary = client.get("/entries/original-diary", headers=auth(token))
     assert diary.status_code == 200
     assert diary.get_json()["content"] == diary_content
@@ -647,6 +687,7 @@ def test_maria_http_scenario_release_boundary_and_nora_neutral(swipl_executable)
     client = app.test_client()
     owner_token = register_owner(client)
     register_verified_recipient(client, owner_token, "maria", "adam_jr")
+    maria_account_id = client.get("/auth/beneficiaries", headers=auth(owner_token)).get_json()["results"][0]["account_id"]
     client.post(
         "/entries",
         headers=auth(owner_token),
@@ -654,6 +695,7 @@ def test_maria_http_scenario_release_boundary_and_nora_neutral(swipl_executable)
             "entry_id": "family-1",
             "kind": "diary",
             "content": "Family dinner #family",
+            "mentioned_account_ids": [maria_account_id],
         },
     )
     client.post(
@@ -711,10 +753,9 @@ def test_maria_http_scenario_release_boundary_and_nora_neutral(swipl_executable)
         headers=auth(maria_token),
         json={"question": 'Show me "To my daughter".'},
     )
-    assert before.get_json()["answer"] == (
-        "That letter will be available on 2040-05-01."
-    )
-    assert before.get_json()["disclaimer"] == LETTER_OF_WISHES_DISCLAIMER
+    assert before.get_json()["answer"] == NEUTRAL_REPLY
+    assert "disclaimer" not in before.get_json()
+    assert len(model.prompts) == 2
     clock.advance(days=1)
     maria_token = client.post(
         "/auth/login",
@@ -802,6 +843,51 @@ def test_security_headers_and_unknown_route():
 def test_tiny_login_limit_can_be_reset():
     app, _ = build_app()
     app.extensions["limiter"].reset()
+
+
+def test_owner_can_read_change_and_freeze_beneficiary_access_scope():
+    app, _ = build_app()
+    client = app.test_client()
+    owner_token = register_owner(client)
+    register_verified_recipient(client, owner_token, "maria", "scope_maria")
+    relationship = client.get("/auth/beneficiaries", headers=auth(owner_token)).get_json()["results"][0]
+    assert relationship["access_scope"] == "MENTIONED_ONLY"
+    account_id = relationship["account_id"]
+    updated = client.put(
+        f"/beneficiaries/{account_id}/access-scope",
+        headers=auth(owner_token), json={"access_scope": "ALL_ENTRIES"},
+    )
+    assert updated.status_code == 200
+    assert updated.get_json()["access_scope"] == "ALL_ENTRIES"
+    assert client.get("/auth/beneficiaries", headers=auth(owner_token)).get_json()["results"][0]["access_scope"] == "ALL_ENTRIES"
+    assert client.put(
+        "/beneficiaries/not-this-owner/access-scope",
+        headers=auth(owner_token), json={"access_scope": "MENTIONED_ONLY"},
+    ).status_code == 400
+    assert client.post("/death-trigger", headers=auth(owner_token), json={
+        "password": "owner-password-123", "confirmation": "I CONFIRM DEATH TRIGGER",
+    }).status_code == 200
+    assert client.put(
+        f"/beneficiaries/{account_id}/access-scope",
+        headers=auth(owner_token), json={"access_scope": "MENTIONED_ONLY"},
+    ).status_code == 403
+
+
+def test_selected_access_scope_is_saved_from_invitation_through_acceptance():
+    app, _ = build_app()
+    client = app.test_client()
+    owner_token = register_owner(client)
+    beneficiary_token = register_another_owner(client, "invited_existing_beneficiary")
+    beneficiary_id = client.get("/auth/me", headers=auth(beneficiary_token)).get_json()["account_id"]
+    invitation = client.post("/invitations/existing", headers=auth(owner_token), json={
+        "account_id": beneficiary_id, "relationship": "Daughter", "access_scope": "ALL_ENTRIES",
+    })
+    assert invitation.status_code == 201
+    assert invitation.get_json()["access_scope"] == "ALL_ENTRIES"
+    assert client.post(f"/invitations/{invitation.get_json()['invitation_id']}/accept", headers=auth(beneficiary_token), json={}).status_code == 200
+    accepted = client.get("/auth/beneficiaries", headers=auth(owner_token)).get_json()["results"]
+    assert len(accepted) == 1
+    assert accepted[0]["access_scope"] == "ALL_ENTRIES"
     app.config["RATELIMIT_HEADERS_ENABLED"] = True
     client = app.test_client()
     for _ in range(5):
@@ -814,3 +900,159 @@ def test_tiny_login_limit_can_be_reset():
         json={"username": "lola", "password": "wrong-password-123"},
     ).status_code == 429
     app.extensions["limiter"].reset()
+
+
+def _released_letter_fixture(swipl_executable=None):
+    app, clock = build_app(swipl_executable=swipl_executable)
+    client = app.test_client()
+    owner_token = register_owner(client)
+    register_verified_recipient(client, owner_token, "maria", "inbox_maria")
+    register_verified_recipient(client, owner_token, "nora", "inbox_nora")
+    maria_token = client.post(
+        "/auth/login",
+        json={"username": "inbox_maria", "password": "beneficiary-password-123"},
+    ).get_json()["access_token"]
+    nora_token = client.post(
+        "/auth/login",
+        json={"username": "inbox_nora", "password": "beneficiary-password-123"},
+    ).get_json()["access_token"]
+    owner_id = client.get("/auth/me", headers=auth(owner_token)).get_json()["account_id"]
+    maria = client.get("/auth/me", headers=auth(maria_token)).get_json()
+    return app, clock, client, owner_token, owner_id, maria_token, maria, nora_token
+
+
+def test_released_letter_inbox_is_date_recipient_policy_and_read_gated():
+    app, clock, client, owner_token, owner_id, maria_token, _maria, nora_token = _released_letter_fixture()
+    unrelated_token = register_another_owner(client, "inbox_unrelated")
+    original = "Dear Maria,\n\nKeep this memory close.\n\nWith love,\nLola."
+    for entry_id, title, content in (
+        ("letter-maria", "For Maria", original),
+        ("letter-denied", "Private Note", "Never share this #blocked note."),
+    ):
+        saved = client.post("/entries", headers=auth(owner_token), json={
+            "entry_id": entry_id,
+            "kind": "letter",
+            "content": content,
+            "title": title,
+            "recipient_id": "maria",
+            "scheduled_release_date": "2040-05-01",
+            "confirmed": True,
+        })
+        assert saved.status_code == 201
+    policy = (
+        "protocol maria:\n"
+        '    may not read verbatim of entries tagged "blocked"\n'
+        'release letter "For Maria" to maria when date >= 2040-05-01\n'
+        'release letter "Private Note" to maria when date >= 2040-05-01\n'
+    )
+    assert client.put(
+        "/policy", headers=auth(owner_token), json={"source": policy}
+    ).status_code == 201
+    assert client.post("/death-trigger", headers=auth(owner_token), json={
+        "password": "owner-password-123",
+        "confirmation": "I CONFIRM DEATH TRIGGER",
+    }).status_code == 200
+
+    before = client.get("/inbox/letters", headers=auth(maria_token))
+    assert before.status_code == 200
+    assert before.get_json() == {"letters": [], "unread_count": 0}
+    assert b"Dear Maria" not in before.data
+    assert b"For Maria" not in before.data
+    assert client.get(
+        f"/inbox/letters/{owner_id}/letter-maria", headers=auth(maria_token)
+    ).status_code == 404
+
+    clock.advance(days=1)
+    app.extensions["limiter"].reset()
+    maria_token = client.post(
+        "/auth/login",
+        json={"username": "inbox_maria", "password": "beneficiary-password-123"},
+    ).get_json()["access_token"]
+    nora_token = client.post(
+        "/auth/login",
+        json={"username": "inbox_nora", "password": "beneficiary-password-123"},
+    ).get_json()["access_token"]
+    unrelated_token = client.post(
+        "/auth/login",
+        json={"username": "inbox_unrelated", "password": "owner-password-456"},
+    ).get_json()["access_token"]
+    on_date = client.get("/inbox/letters", headers=auth(maria_token))
+    payload = on_date.get_json()
+    assert on_date.status_code == 200
+    assert payload["unread_count"] == 1
+    assert len(payload["letters"]) == 1
+    assert payload["letters"][0] == {
+        "owner_id": owner_id,
+        "entry_id": "letter-maria",
+        "title": "For Maria",
+        "sender_name": "lola",
+        "release_date": "2040-05-01",
+        "read": False,
+        "kind": "letter_of_wishes",
+        "disclaimer": LETTER_OF_WISHES_DISCLAIMER,
+    }
+
+    detail_path = f"/inbox/letters/{owner_id}/letter-maria"
+    detail = client.get(detail_path, headers=auth(maria_token))
+    assert detail.status_code == 200
+    assert detail.get_json()["content"] == original
+    assert "\n\n" in detail.get_json()["content"]
+    assert detail.get_json()["sender_name"] == "lola"
+    assert detail.get_json()["release_date"] == "2040-05-01"
+    assert detail.get_json()["disclaimer"] == LETTER_OF_WISHES_DISCLAIMER
+    assert client.post(f"{detail_path}/read", headers=auth(maria_token)).get_json() == {"status": "read"}
+    assert client.post(f"{detail_path}/read", headers=auth(maria_token)).status_code == 200
+    after_read = client.get("/inbox/letters", headers=auth(maria_token)).get_json()
+    assert after_read["unread_count"] == 0
+    assert after_read["letters"][0]["read"] is True
+
+    assert client.get(
+        f"/inbox/letters/{owner_id}/letter-maria", headers=auth(nora_token)
+    ).status_code == 404
+    assert client.get(
+        f"/inbox/letters/{owner_id}/letter-maria", headers=auth(unrelated_token)
+    ).status_code == 404
+    assert client.get(
+        f"/inbox/letters/{owner_id}/letter-denied", headers=auth(maria_token)
+    ).status_code == 404
+    listed_titles = [item["title"] for item in after_read["letters"]]
+    assert "Private Note" not in listed_titles
+
+    clock.advance(days=2)
+    app.extensions["limiter"].reset()
+    maria_token = client.post(
+        "/auth/login",
+        json={"username": "inbox_maria", "password": "beneficiary-password-123"},
+    ).get_json()["access_token"]
+    assert client.get("/inbox/letters", headers=auth(maria_token)).get_json()["letters"][0]["title"] == "For Maria"
+
+
+def test_released_letter_inbox_fails_closed_when_prolog_cannot_run():
+    app, _clock, client, owner_token, owner_id, maria_token, _maria, _nora = _released_letter_fixture(
+        swipl_executable="missing-swipl-for-inbox-test"
+    )
+    saved = client.post("/entries", headers=auth(owner_token), json={
+        "entry_id": "letter-fail-closed",
+        "kind": "letter",
+        "content": "Fictional restricted words.",
+        "title": "Fail Closed",
+        "recipient_id": "maria",
+        "scheduled_release_date": "2040-05-01",
+        "confirmed": True,
+    })
+    assert saved.status_code == 201
+    assert client.put("/policy", headers=auth(owner_token), json={
+        "source": 'release letter "Fail Closed" to maria when date >= 2040-05-01\n',
+    }).status_code == 201
+    assert client.post("/death-trigger", headers=auth(owner_token), json={
+        "password": "owner-password-123",
+        "confirmation": "I CONFIRM DEATH TRIGGER",
+    }).status_code == 200
+    listing = client.get("/inbox/letters", headers=auth(maria_token))
+    assert listing.status_code == 200
+    assert listing.get_json() == {"letters": [], "unread_count": 0}
+    assert b"Fictional restricted words" not in listing.data
+    assert client.get(
+        f"/inbox/letters/{owner_id}/letter-fail-closed",
+        headers=auth(maria_token),
+    ).status_code == 404
