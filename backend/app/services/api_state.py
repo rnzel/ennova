@@ -57,8 +57,10 @@ class InMemoryApiState:
     def is_triggered(self, owner_id: str) -> bool:
         return owner_id in self._triggered
 
-    def trigger(self, owner_id: str) -> None:
+    def trigger(self, owner_id: str, triggered_at=None, audit_record=None) -> None:
         self._triggered.add(owner_id)
+        if audit_record is not None:
+            self._audits.append(audit_record)
 
     def add_audit(self, record: AuditRecord) -> None:
         self._audits.append(record)

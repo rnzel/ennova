@@ -7,6 +7,7 @@ import {
   Text,
   type PressableProps,
   type StyleProp,
+  type TextStyle,
   type ViewStyle,
 } from 'react-native'
 import { colors } from '@/constants/theme'
@@ -15,12 +16,14 @@ type ActionButtonProps = Omit<PressableProps, 'style'> & {
   label: string
   variant?: 'primary' | 'secondary'
   style?: StyleProp<ViewStyle>
+  labelStyle?: StyleProp<TextStyle>
 }
 
 export function ActionButton({
   label,
   variant = 'primary',
   style,
+  labelStyle,
   disabled,
   ...props
 }: ActionButtonProps) {
@@ -38,7 +41,7 @@ export function ActionButton({
       ]}
       {...props}
     >
-      <Text style={[styles.label, variant === 'secondary' && styles.secondaryLabel]}>
+      <Text style={[styles.label, variant === 'secondary' && styles.secondaryLabel, labelStyle]}>
         {label}
       </Text>
     </Pressable>

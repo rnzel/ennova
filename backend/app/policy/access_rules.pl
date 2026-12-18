@@ -5,6 +5,8 @@
 :- dynamic policy_frozen/0.
 :- dynamic entry/2.
 :- dynamic entry_mentions/2.
+:- dynamic entry_selected_for/2.
+:- dynamic beneficiary_scope/2.
 :- dynamic entry_tag/2.
 :- dynamic letter/2.
 :- dynamic letter_release_date/2.
@@ -55,6 +57,8 @@ eligible_future_release(Person, Title, Today) :-
     valid_date(ReleaseDate),
     \+ explicit_deny(Person, EntryId, verbatim),
     letter_recipient(EntryId, Person),
+    scope_allows(Person, EntryId),
+    can_access(Person, EntryId, existence, Today, allow),
     letter_policy_authorized(Person, EntryId, Title, verbatim),
     date_key(Today, TodayKey),
     date_key(ReleaseDate, ReleaseKey),
@@ -78,6 +82,7 @@ permitted_entry(Person, EntryId, RequestedLevel, _Today) :-
     entry(EntryId, diary),
     \+ entry(EntryId, letter),
     \+ letter(EntryId, _),
+    scope_allows(Person, EntryId),
     grant(Person, GrantLevel, Selector),
     selector_matches(Selector, EntryId),
     level_rank(GrantLevel, GrantRank),
@@ -93,7 +98,21 @@ permitted_entry(Person, EntryId, RequestedLevel, Today) :-
     date_key(ReleaseDate, ReleaseKey),
     TodayKey >= ReleaseKey,
     letter_recipient(EntryId, Person),
+    scope_allows(Person, EntryId),
     letter_policy_authorized(Person, EntryId, Title, RequestedLevel).
+permitted_entry(Person, EntryId, existence, _Today) :-
+    entry(EntryId, letter),
+    letter_recipient(EntryId, Person),
+    scope_allows(Person, EntryId),
+    grant(Person, GrantLevel, Selector),
+    selector_matches(Selector, EntryId),
+    level_rank(GrantLevel, GrantRank),
+    level_rank(existence, ExistenceRank),
+    ExistenceRank =< GrantRank.
+
+scope_allows(Person, EntryId) :- beneficiary_scope(Person, all_entries), entry(EntryId, Type), memberchk(Type, [diary, letter]).
+scope_allows(Person, EntryId) :- beneficiary_scope(Person, mentioned_only), entry_selected_for(EntryId, Person).
+scope_allows(Person, EntryId) :- beneficiary_scope(Person, mentioned_only), entry(EntryId, letter), letter_recipient(EntryId, Person).
 
 letter_policy_authorized(Person, EntryId, _Title, RequestedLevel) :-
     grant(Person, GrantLevel, Selector),
@@ -194,6 +213,8 @@ allowed_context_fact(entry(EntryId, Type)) :-
 allowed_context_fact(entry_mentions(EntryId, Name)) :-
     atom(EntryId),
     atom(Name).
+allowed_context_fact(entry_selected_for(EntryId, Person)) :- atom(EntryId), atom(Person).
+allowed_context_fact(beneficiary_scope(Person, Scope)) :- atom(Person), memberchk(Scope, [mentioned_only, all_entries]).
 allowed_context_fact(entry_tag(EntryId, Tag)) :-
     atom(EntryId),
     atom(Tag).

@@ -6,7 +6,7 @@ from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify, request
 
-from app.domain.accounts import AccountRole
+from app.domain.accounts import AccessScope, AccountRole
 from app.routes.common import bearer_required, current_account, json_body, limiter
 
 auth_bp = Blueprint("auth", __name__)
@@ -97,14 +97,19 @@ def create_invitation():
         raise PermissionError("operation unavailable")
     body = json_body()
     expires_at = datetime.fromisoformat(body["expires_at"].replace("Z", "+00:00"))
+    try:
+        access_scope = AccessScope(body.get("access_scope", AccessScope.MENTIONED_ONLY.value))
+    except (TypeError, ValueError):
+        raise ValueError("access_scope is invalid") from None
     code = service.create_invitation(
-        account.owner_id, body["person_id"], expires_at
+        account.owner_id, body["person_id"], expires_at, access_scope
     )
     return jsonify(
         {
             "invitation_code": code,
             "person_id": body["person_id"].casefold(),
             "expires_at": expires_at.isoformat(),
+            "access_scope": access_scope.value,
         }
     ), 201
 
@@ -126,9 +131,13 @@ def invite_existing_account():
         raise PermissionError("operation unavailable")
     body = json_body()
     _required_strings(body, "account_id", "relationship")
-    invitation = current_app.extensions["auth_service"].invite_existing_account(owner, body["account_id"], body["relationship"])
+    try:
+        access_scope = AccessScope(body.get("access_scope", AccessScope.MENTIONED_ONLY.value))
+    except (TypeError, ValueError):
+        raise ValueError("access_scope is invalid") from None
+    invitation = current_app.extensions["auth_service"].invite_existing_account(owner, body["account_id"], body["relationship"], access_scope)
     target = current_app.extensions["auth_service"]._repository.get_by_account_id(invitation.target_account_id)
-    return jsonify({"invitation_id": invitation.code_hash, "username": target.username, "person_id": invitation.person_id, "relationship": invitation.relationship, "status": invitation.status, "expires_at": invitation.expires_at.isoformat()}), 201
+    return jsonify({"invitation_id": invitation.code_hash, "username": target.username, "person_id": invitation.person_id, "relationship": invitation.relationship, "access_scope": invitation.access_scope.value, "status": invitation.status, "expires_at": invitation.expires_at.isoformat()}), 201
 
 
 @auth_bp.get("/invitations/incoming")
@@ -143,7 +152,7 @@ def incoming_invitations():
     for item in rows:
         owner = repository.get_by_account_id(item.owner_id)
         status = "expired" if item.status == "pending" and item.expires_at <= service._now() else item.status
-        results.append({"invitation_id": item.code_hash, "owner_username": owner.username if owner else "", "relationship": item.relationship, "status": status, "expires_at": item.expires_at.isoformat()})
+        results.append({"invitation_id": item.code_hash, "owner_username": owner.username if owner else "", "relationship": item.relationship, "access_scope": item.access_scope.value, "status": status, "expires_at": item.expires_at.isoformat()})
     return jsonify({"results": results}), 200
 
 
@@ -158,7 +167,7 @@ def outgoing_invitations():
             continue
         recipient = service._repository.get_by_account_id(item.target_account_id)
         status = "expired" if item.status == "pending" and item.expires_at <= service._now() else item.status
-        results.append({"invitation_id": item.code_hash, "username": recipient.username if recipient else "", "person_id": item.person_id, "relationship": item.relationship, "status": status, "expires_at": item.expires_at.isoformat()})
+        results.append({"invitation_id": item.code_hash, "username": recipient.username if recipient else "", "person_id": item.person_id, "relationship": item.relationship, "access_scope": item.access_scope.value, "status": status, "expires_at": item.expires_at.isoformat()})
     return jsonify({"results": results}), 200
 
 
@@ -170,7 +179,7 @@ def beneficiary_relationships():
     results = []
     for link in service._repository.list_relationships_for_account(account.account_id):
         owner = service._repository.get_by_account_id(link.owner_id)
-        results.append({"owner_id": link.owner_id, "owner_username": owner.username if owner else "", "person_id": link.person_id, "relationship": link.relationship})
+        results.append({"owner_id": link.owner_id, "owner_username": owner.username if owner else "", "person_id": link.person_id, "relationship": link.relationship, "access_scope": link.access_scope.value})
     return jsonify({"results": results}), 200
 
 
@@ -193,16 +202,36 @@ def owner_beneficiaries():
             }
     for relationship in repository.list_relationships_for_owner(owner.account_id):
         account = repository.get_by_account_id(relationship.account_id)
-        if (account is not None and account.role is AccountRole.BENEFICIARY
+        if (account is not None
                 and relationship.person_id.casefold() in verified_ids):
             recipients[relationship.person_id.casefold()] = {
                 "recipient_id": relationship.person_id,
                 "account_id": account.account_id,
                 "username": account.username,
                 "relationship": relationship.relationship,
+                "access_scope": relationship.access_scope.value,
             }
+    for relationship in repository.list_relationships_for_owner(owner.account_id):
+        payload = recipients.get(relationship.person_id.casefold())
+        if payload is not None:
+            payload["access_scope"] = relationship.access_scope.value
     results = sorted(recipients.values(), key=lambda item: (item["username"], item["recipient_id"]))
     return jsonify({"results": results}), 200
+
+
+@auth_bp.put("/beneficiaries/<account_id>/access-scope")
+@bearer_required(AccountRole.OWNER)
+def update_beneficiary_access_scope(account_id):
+    owner = current_account()
+    if current_app.extensions["api_state"].is_triggered(owner.owner_id):
+        raise PermissionError("operation unavailable")
+    body = json_body()
+    try:
+        scope = AccessScope(body.get("access_scope"))
+    except (TypeError, ValueError):
+        raise ValueError("access_scope is invalid") from None
+    relationship = current_app.extensions["auth_service"]._repository.update_relationship_scope(owner.account_id, account_id, scope)
+    return jsonify({"account_id": relationship.account_id, "person_id": relationship.person_id, "access_scope": relationship.access_scope.value}), 200
 
 
 @auth_bp.post("/invitations/<invitation_id>/<action>")
@@ -218,4 +247,4 @@ def respond_existing_invitation(invitation_id, action):
         if current_app.extensions["api_state"].is_triggered(addressed.owner_id):
             raise PermissionError("operation unavailable")
     invitation = current_app.extensions["auth_service"].respond_to_existing_invitation(invitation_id, current_account(), accept=action == "accept")
-    return jsonify({"invitation_id": invitation.code_hash, "status": invitation.status}), 200
+    return jsonify({"invitation_id": invitation.code_hash, "status": invitation.status, "access_scope": invitation.access_scope.value}), 200

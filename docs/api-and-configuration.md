@@ -17,9 +17,14 @@ All endpoints are defined by the Flask routes in `backend/app/routes/`, except `
 | GET | `/invitations/outgoing` | List existing-account invitations issued by the owner | Owner bearer token |
 | POST | `/invitations/<id>/accept` or `/decline` | Respond to an invitation addressed to the bearer account | Bearer token |
 | GET | `/beneficiary/relationships` | List accepted owner relationships available to this account | Bearer token |
+| GET | `/auth/beneficiaries` | List the authenticated owner's registered beneficiaries and current access scopes | Owner bearer token |
 | POST | `/entries` | Create a diary or letter entry | Owner bearer token |
 | GET | `/entries` | List the owner's entries | Owner bearer token |
+| GET | `/inbox/letters` | List released Letters of Wishes authorized for the bearer account | Bearer token |
+| GET | `/inbox/letters/{owner_id}/{entry_id}` | Retrieve one authorized released letter in original wording | Bearer token |
+| POST | `/inbox/letters/{owner_id}/{entry_id}/read` | Idempotently mark an authorized released letter as read | Bearer token |
 | PUT | `/policy` | Parse and activate policy text | Owner bearer token |
+| PUT | `/beneficiaries/{account_id}/access-scope` | Change an accepted beneficiary's access scope | Owner bearer token |
 | POST | `/death-trigger` | Trigger the death state and freeze policy | Owner bearer token |
 | POST | `/ask` | Ask a grounded question | Any bearer token |
 | POST | `/owner/ask` | Ask a grounded question about the authenticated owner's diary | Owner bearer token |
@@ -29,6 +34,10 @@ All endpoints are defined by the Flask routes in `backend/app/routes/`, except `
 `PUT /policy` accepts the owner's Legacy Policy Language source and validates it through the backend lexer, parser, and interpreter before activating a version. The Policy Maker builds this source from linked beneficiaries, entry categories, access levels, restrictions, custody settings, and the default writing mode. See the [policy grammar and examples](grammar/README.md). An accepted policy is still evaluated by Prolog for each beneficiary request.
 
 Letter creation sends a verified beneficiary `recipient_id` and `scheduled_release_date` with the entry content. Both values are stored on that letter. The Policy Maker configures authorization only; each letter request must pass both Prolog policy authorization and the saved recipient/date checks before the content can reach the AI or beneficiary.
+
+The Inbox endpoints derive the authenticated account from its bearer token and require an accepted beneficiary relationship with the requested owner; a client-supplied owner ID is only a resource selector, never proof of access. The backend rebuilds current Prolog facts and evaluates the letter title, recipient, registered identity, access scope, release date, explicit denials, and active policy for every list, detail, and read-status request. The application date is supplied to Prolog in `APP_TIMEZONE`; availability is evaluated on request, so no background scheduler is required. Unreleased or denied letters are omitted from the list, and detail/read requests for them return the same not-found response. A release-only policy does not expose a letter's pre-release existence: Prolog returns a pre-release status only when a separate existence grant permits that disclosure. After the death trigger freezes the policy, already-configured release statements continue to be evaluated; no policy edits are accepted.
+
+The list response contains `letters` and `unread_count`. Each item identifies the sender, title, release date, `letter_of_wishes` kind, read status, and legal disclaimer, but never includes content. Detail returns the exact stored original text and the same disclaimer. `POST .../read` creates one receipt per account/owner/entry and is safe to retry. Read receipts are persisted in the additive `released_letter_reads` table; applying migration `20261208_02` is required before deployment.
 
 ### Owner AI Chatbot
 
@@ -59,18 +68,18 @@ Conversation follow-up context is stored in SQL as at most four prior user quest
 
 Beneficiary `POST /ask` remains a separate workflow. It resolves the owner's policy through Prolog before permitted record views reach its model context; the owner endpoint does not modify that authorization path.
 
-Account search returns only `account_id`, `username`, and `display_name` (currently the username). It excludes the requester, uses normalized partial matching, has a two-character minimum, a ten-result limit, and an account-keyed rate limit. Invitation status is `pending`, `accepted`, `declined`, or derived as `expired`. Acceptance creates an owner/account relationship and a stable policy person identifier; it does not grant entry access. The owner’s Legacy Policy continues to determine the permission level, Prolog remains authoritative, and denied entry content is not supplied to the AI. Existing anonymous invitation registration remains available.
+Account search returns only `account_id`, `username`, and `display_name` (currently the username). Invitations accept `access_scope` as `MENTIONED_ONLY` or `ALL_ENTRIES` (default `MENTIONED_ONLY`), and accepted relationship responses expose the current value. Owners can update an accepted relationship with `PUT /beneficiaries/{account_id}/access-scope` and `{ "access_scope": "ALL_ENTRIES" }`; the account ID must belong to an accepted relationship of the authenticated owner. Updates are rejected after the death trigger freezes policy. Prolog combines this scope with the existing policy level, explicit denials, registration, and letter release checks. A `MENTIONED_ONLY` selection is based only on explicit beneficiary account IDs saved with the entry, never extracted names or tags. Existing anonymous invitation registration remains available.
 
 Letter responses include a `disclaimer` field:
 `Letters of Wishes in ENNOVA are personal messages and are not legal wills or substitutes for legally executed estate documents. ENNOVA does not provide legal advice.`
 
-The disclaimer appears for letter creation/listing, released-letter answers, and pre-release letter-date answers. It does not appear in diary entries or neutral denied/no-record answers.
+The disclaimer appears for letter creation/listing, released-letter answers, and pre-release letter-date answers only when Prolog permits revealing that pre-release status. It does not appear in diary entries or neutral denied/no-record answers.
 
 ## Durable application data
 
 The production factory uses the configured SQLAlchemy database for accounts, invitations, accepted beneficiary relationships, append-only diary and letter entries, ordered name/topic metadata, policy source versions, the irreversible death-trigger state, audit events, digest-bound derived summaries, and owner chatbot follow-up questions. The hash chain stores both the database timestamp and the exact original ISO timestamp string used in the digest. Prolog facts and parsed policy ASTs are rebuilt from persisted entries and policy source. Beneficiary Q&A remains stateless and re-evaluates current Prolog policy on every question. No upload route or document storage exists, so no file store is configured.
 
-The new migration is forward-only to protect diary and audit data. From `backend/`, apply locally with `flask --app run db upgrade`; for deployment, back up the database, verify the target and migration plan, and run the same command in the deployment environment. Verify with `flask --app run db current`. Recovery requires restoring a consistent database backup; backups must be encrypted, access-restricted, and retention-controlled. This repository does not supply an automated backup policy.
+The beneficiary access-scope migration is forward-only, initializes existing links to `MENTIONED_ONLY`, and backfills accepted beneficiary account links that predate the relationship rows. The released-letter migration adds per-recipient read receipts without changing existing diary entries. From `backend/`, apply locally with `flask --app run db upgrade`; for deployment, back up the database, verify the target and migration plan, and run the same command in the deployment environment. Verify with `flask --app run db current`. Recovery requires restoring a consistent database backup; backups must be encrypted, access-restricted, and retention-controlled. This repository does not supply an automated backup policy.
 
 ## Environment variables
 

@@ -295,6 +295,7 @@ def test_maria_facts_are_authorized_by_real_prolog_bridge(swipl_executable):
         owner.account_id,
         diary.list_entries(owner.account_id),
         service.registered_person_ids(owner.account_id),
+        beneficiary_scopes=(("maria", "ALL_ENTRIES"),),
         death_triggered=True,
         policy_frozen=True,
     )

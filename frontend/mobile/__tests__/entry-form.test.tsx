@@ -109,7 +109,7 @@ function mockBackend({
             topics: [],
             disclaimer: 'Fictional server disclaimer.',
             writing_mode: body?.writing_mode ?? 'verbatim',
-            processed_content: body?.content ?? '',
+            processed_content: body?.processed_content ?? body?.content ?? '',
             changes: [],
             suggestions: body?.writing_mode === 'review' ? ['Entry is missing terminal punctuation.'] : [],
             review_id: body?.writing_mode === 'review' ? 'review-1' : undefined,
@@ -118,6 +118,8 @@ function mockBackend({
             mentioned_account_ids: body?.mentioned_account_ids ?? [],
           }
         : { code: entryCode }
+    } else if (path === '/writing-mode-preview' && method === 'POST') {
+      payload = { writing_mode: 'light_fix', processed_content: 'The corrected diary text.' }
     } else if (/^\/entries\/[^/]+\/writing-mode$/.test(path) && method === 'POST') {
       payload = {
         writing_mode: body?.writing_mode,
@@ -376,7 +378,7 @@ describe('NewEntryScreen', () => {
     expect(router.replace).not.toHaveBeenCalled()
   })
 
-  it('runs Light Fix on save and keeps the original text in the request', async () => {
+  it('previews Light Fix before saving and saves the confirmed suggestion with the original', async () => {
     const requests = mockBackend()
     const view = await renderEntryScreen()
     await authenticate()
@@ -386,11 +388,30 @@ describe('NewEntryScreen', () => {
     await fireEvent.press(view.getByRole('button', { name: 'Writing mode: Verbatim' }))
     await fireEvent.press(view.getByRole('button', { name: 'Light fix' }))
     await fireEvent.press(view.getByRole('button', { name: 'Save entry' }))
+    await waitFor(() => expect(view.getByTestId('light-fix-review-modal')).toBeTruthy())
+    expect(requests.some((request) => request.path === '/writing-mode-preview' && request.method === 'POST' && (request.body as { content?: string } | undefined)?.content === original)).toBe(true)
+    expect(requests.some((request) => request.path === '/entries' && request.method === 'POST')).toBe(false)
+    await fireEvent.press(view.getByRole('button', { name: 'Continue & Save' }))
     await waitFor(() => expect(view.getByText('Light Fix result')).toBeTruthy())
     expect(requests.find((request) => request.path === '/entries' && request.method === 'POST')?.body)
-      .toMatchObject({ content: original, writing_mode: 'light_fix' })
+      .toMatchObject({ content: original, processed_content: 'The corrected diary text.', writing_mode: 'light_fix' })
     await fireEvent.press(view.getByRole('button', { name: 'Continue with light fix' }))
     expect(router.replace).toHaveBeenCalledWith('/(tabs)/journal')
+  })
+
+  it('lets the owner return to editing without saving a Light Fix suggestion', async () => {
+    const requests = mockBackend()
+    const view = await renderEntryScreen()
+    await authenticate()
+    await fireEvent.changeText(view.getByLabelText('Entry title'), 'Fictional draft')
+    await fireEvent.changeText(view.getByLabelText('Entry content'), 'Original draft text.')
+    await fireEvent.press(view.getByRole('button', { name: 'Writing mode: Verbatim' }))
+    await fireEvent.press(view.getByRole('button', { name: 'Light fix' }))
+    await fireEvent.press(view.getByRole('button', { name: 'Save entry' }))
+    await waitFor(() => expect(view.getByTestId('light-fix-review-modal')).toBeTruthy())
+    await fireEvent.press(view.getByRole('button', { name: 'Back to Edit' }))
+    expect(view.getByLabelText('Entry content').props.value).toBe('Original draft text.')
+    expect(requests.some((request) => request.path === '/entries' && request.method === 'POST')).toBe(false)
   })
 
   it('submits the selected Review mode, preserves the original, and waits for confirmation', async () => {
@@ -445,6 +466,8 @@ describe('NewEntryScreen', () => {
     await fireEvent.press(view.getByRole('button', { name: 'Writing mode: Verbatim' }))
     await fireEvent.press(view.getByRole('button', { name: 'Light fix' }))
     await fireEvent.press(view.getByRole('button', { name: 'Save entry' }))
+    await waitFor(() => expect(view.getByTestId('light-fix-review-modal')).toBeTruthy())
+    await fireEvent.press(view.getByRole('button', { name: 'Continue & Save' }))
     await waitFor(() => expect(view.getByRole('button', { name: 'Retry writing mode' })).toBeTruthy())
     await fireEvent.press(view.getByRole('button', { name: 'Retry writing mode' }))
     await waitFor(() => expect(view.getByText('Recovered corrected text.')).toBeTruthy())

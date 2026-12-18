@@ -32,6 +32,7 @@ class ModelPrompt:
     messages: tuple[PromptMessage, ...]
     available_tools: tuple[str, ...]
     deadline_monotonic: float | None = None
+    max_completion_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

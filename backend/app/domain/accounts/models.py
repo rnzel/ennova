@@ -12,6 +12,12 @@ class AccountRole(str, Enum):
 
     OWNER = "owner"
     BENEFICIARY = "beneficiary"
+    TRUSTEE = "trustee"
+
+
+class AccessScope(str, Enum):
+    MENTIONED_ONLY = "MENTIONED_ONLY"
+    ALL_ENTRIES = "ALL_ENTRIES"
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +45,7 @@ class Invitation:
     target_account_id: str | None = None
     relationship: str | None = None
     status: str = "pending"
+    access_scope: AccessScope = AccessScope.MENTIONED_ONLY
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,3 +57,4 @@ class BeneficiaryRelationship:
     person_id: str
     relationship: str
     accepted_at: datetime
+    access_scope: AccessScope = AccessScope.MENTIONED_ONLY

@@ -1,9 +1,9 @@
-# ENNOVA (Alaala) – Progress Tracker
+# ENNOVA (Alaala) Ã¢â‚¬â€œ Progress Tracker
 
 Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
-> Course: CS 413 – Programming Languages Final Project
+> Course: CS 413 Ã¢â‚¬â€œ Programming Languages Final Project
 
-**Current feature:** F9a – REST API `[x]`
+**Current feature:** F9a Ã¢â‚¬â€œ REST API `[x]`
 **Rule:** one feature at a time. Finish, test, update this file, get approval, then move on.
 
 Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` blocked
@@ -12,7 +12,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 
 ## Required features (from the handout)
 
-### F0 – Project foundation (new project) `[x]`
+### F0 Ã¢â‚¬â€œ Project foundation (new project) `[x]`
 - [x] Create GitHub repo `ennova`, add `.gitignore`, README stub, `docs/ai-use-log.md`
 - [x] Add `.github/copilot-instructions.md` and `PROGRESS.md`
 - [x] Protect `master` (require pull request + 1 review)
@@ -32,7 +32,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Tests:** `pytest -q tests/test_health.py tests/test_database_connection.py` (health passes; MySQL connectivity test is skipped without configured `DATABASE_URL`)
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F1 – Diary model (OOP) `[x]`
+### F1 Ã¢â‚¬â€œ Diary model (OOP) `[x]`
 - [x] `Owner`, `Beneficiary`, `Protocol`, `Grant` classes
 - [x] `Entry` base class with `DiaryEntry` and `LetterEntry`
 - [x] `Vault` with `append()` and read-only access (no edit/delete)
@@ -43,7 +43,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** None for F1. Prolog authorization and policy-freeze enforcement remain in their planned later features.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F2 – Entry processing (Functional) `[x]`
+### F2 Ã¢â‚¬â€œ Entry processing (Functional) `[x]`
 - [x] Immutable entry data (frozen dataclasses)
 - [x] `normalize`, `extract_names` (`[[name]]`), `extract_topics` (`#tag`)
 - [x] `correct` (rule-based, pure), `diff`
@@ -55,7 +55,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** None for F2. `correct` intentionally uses caller-supplied immutable correction rules; safe boundary fallbacks are handled in F8.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F3 – Writing modes (OOP) `[x]`
+### F3 Ã¢â‚¬â€œ Writing modes (OOP) `[x]`
 - [x] Abstract `WritingMode`, plus `Verbatim`, `LightFix`, `Review`
 - [x] Derived versions linked to the original; original never changed
 - [x] Registry and policy resolver with safe Verbatim fallback
@@ -68,7 +68,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** None known for F3. The derived-version store is intentionally in-memory until persistence is designed.
 - **Verified by:** review pending
 
-### F4 – Policy language (Language design) `[x]`
+### F4 Ã¢â‚¬â€œ Policy language (Language design) `[x]`
 - [x] EBNF grammar (`grammar.ebnf`) + at least 3 sample programs
 - [x] Lexer
 - [x] Recursive-descent parser with `PolicySyntaxError` (line/column, readable message)
@@ -81,7 +81,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** None for F4. Access hierarchy, deny precedence, registration, and death-trigger facts remain in F5.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F5 – Prolog access rules (Logic) `[x]`
+### F5 Ã¢â‚¬â€œ Prolog access rules (Logic) `[x]`
 - [x] `access_rules.pl`: deny by default, deny beats allow, hierarchy, release dates, registered check, frozen policy
 - [x] Python <-> Prolog bridge (Python only asks, never decides)
 - [x] Access test table (asker, entry, expected result)
@@ -92,7 +92,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** `can_modify_policy/1` enforces frozen-state in Prolog; owner authentication remains the app boundary's responsibility because no owner fact is part of the specified F5 vocabulary.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F6 – Accounts and registration `[x]`
+### F6 Ã¢â‚¬â€œ Accounts and registration `[x]`
 - [x] Register / login with normalized password hashing and required-claim JWTs
 - [x] `registered_person_ids` output for Prolog facts
 - [x] Owner-issued, hashed, expiring, single-use invitation codes
@@ -104,7 +104,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** Refresh tokens, password reset, and a database repository are not included by design. PyJWT is pinned to 2.15.1 (released 2026-09-28); the disputed CVE-2025-45768 concern for 2.10.1 is mitigated here by enforcing a 32-byte JWT secret.
 - **Verified by:** review pending
 
-### F7 – Grounded AI Q&A (Scripting) `[~]`
+### F7 Ã¢â‚¬â€œ Grounded AI Q&A (Scripting) `[~]`
 - [x] Authorized retrieval (Prolog check BEFORE search)
 - [x] Tools: `search_entries`, `get_entry`, `count_mentions`, `get_letter`
 - [x] Ollama integration (fake provider available for tests)
@@ -115,7 +115,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Paradigm:** Scripting
 - **Open issues:** Owner Q&A is not implemented; live Ollama behavior is not established by mocked tests.
 
-### F7a – Grounded AI orchestration `[x]`
+### F7a Ã¢â‚¬â€œ Grounded AI orchestration `[x]`
 - [x] Add Prolog letter-status queries to the single batched F5 bridge call
 - [x] Add fixed-asker retrieval tools, stored derived summaries, citation verification, and a capped tool loop
 - [x] Verify entry integrity only after Prolog allows access; exclude tampered entries
@@ -129,7 +129,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** Owner Q&A is not implemented. F7a uses only the scripted fake client; live provider behavior is not established by its tests.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F7b – Gemini integration `[x]`
+### F7b Ã¢â‚¬â€œ Gemini integration `[x]`
 - [x] Pin `google-genai` and configure backend-only `GEMINI_API_KEY`, `GEMINI_MODEL`, and opt-in live tests
 - [x] Add stateless Interactions adapter with schema-only manual tools, strict JSON, bounded retries, timeouts, and safe typed failures
 - [x] Add a write-time Gemini summarizer with untrusted-entry framing, one quote-overlap retry, and digest-bound artifacts
@@ -147,7 +147,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** `access_rules.pl` keys letter releases by person and title, not entry ID; it now denies all entries when multiple IDs share a title, including duplicate facts supplied outside `DiaryService`. The supported write path also rejects same-owner duplicate titles. The live Gemini test was skipped because `RUN_LIVE_AI_TESTS` was not enabled; no API key or real provider request was used. Fake and mocked tests do not establish live model behavior. Owner Q&A remains unimplemented.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F7c – Ollama integration `[x]`
+### F7c Ã¢â‚¬â€œ Ollama integration `[x]`
 - [x] Add an Ollama `/api/chat` adapter with schema-only manual tools and strict JSON output
 - [x] Require configured provider/model selection; no model identifier defaults in code or `.env.example`
 - [x] Restrict Ollama to loopback unless `OLLAMA_ALLOW_REMOTE=1`; ignore proxies and reject redirects
@@ -163,7 +163,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** Live Ollama behavior is not established by mocked tests; no live provider call was made.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F7d – Ollama-only provider `[x]`
+### F7d Ã¢â‚¬â€œ Ollama-only provider `[x]`
 - [x] Remove Gemini client, SDK dependency, and Gemini configuration
 - [x] Restrict `LLM_PROVIDER` to `ollama` and `fake`, failing closed otherwise
 - [x] Move shared model summarization, digest binding, and eight-word overlap check into provider-neutral `ModelSummarizer`
@@ -176,7 +176,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** None known; live model behavior remains outside mocked-test coverage.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F7e – Maria command-line demo `[x]`
+### F7e Ã¢â‚¬â€œ Maria command-line demo `[x]`
 - [x] Add a safe CLI for the six handout rows using the fictional Lola fixture and sample policy
 - [x] Support `ollama` and scripted `fake` providers, date override, asker override, and one red-team question
 - [x] Keep provider failures, missing SWI-Prolog, and invalid dates to one-line public errors
@@ -194,7 +194,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Genuine family-model milestone:** The fixed family demo row was restored to the model/tool loop. The 3B live test now calls `search_entries`, receives only permitted derived summaries, has the model generate a family answer, and validates cited entry IDs through the backend.
 - **Generic grounded-QA cleanup:** Removed fixed-word/named-person/tag backend branches. Ollama search normalization now uses the last user message and only normalizes the exact small-model `{text,citation_ids}` shape. Added a whole-scenario alternate-fixture test and generic stopword filtering.
 
-### F8 – Typed exceptions and fallbacks `[x]`
+### F8 Ã¢â‚¬â€œ Typed exceptions and fallbacks `[x]`
 - [x] `EnnovaError` base with private detail, safe public message, and stable code
 - [x] `AccessDenied`, `AmbiguousName`, `TamperDetected`, `PolicyFrozen`, `AIServiceUnavailable`, and `PolicySyntaxError`
 - [x] Safe public-response fallback and legacy processing-package re-exports
@@ -205,7 +205,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Safety note:** `TamperDetected` integrity verification must run only after the access check and only on permitted entries. The errors package has no Flask or database imports and does not map errors to HTTP responses.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F6a – Entry store `[x]`
+### F6a Ã¢â‚¬â€œ Entry store `[x]`
 - [x] Append-only `EntryRepository` and `InMemoryEntryRepository`
 - [x] `DiaryService` stores original entries using F2 extraction and hash-chain functions
 - [x] Hash metadata includes owner and entry IDs; timestamps are caller-supplied and timezone-aware
@@ -218,7 +218,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** The in-memory append is not thread-safe. A database repository must atomically read the last hash and insert the next record. Release dates are policy data, not `LetterEntry.release_date`; full-chain verification remains explicit and must follow access authorization.
 - **Verified by:** Bart Jayson Lola (Q/A)
 
-### F9a – REST API `[x]`
+### F9a Ã¢â‚¬â€œ REST API `[x]`
 - [x] Thin Flask blueprints for authentication, invitations, entries, policy, death trigger, and grounded Q&A
 - [x] Bearer JWT authentication with account re-read and role enforcement
 - [x] In-memory policy versions, trigger state, and secret-free audit records
@@ -232,7 +232,7 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Open issues:** The owner `/ask` route returns the neutral reply until Prolog exposes an `owner/1` fact. API state and rate-limit storage are process-local; a multi-worker deployment needs shared persistence/storage. No MySQL, CORS, or mobile work was added.
 - **Verified by:** review pending
 
-### F9b – Globally unique email registration `[~]`
+### F9b Ã¢â‚¬â€œ Globally unique email registration `[~]`
 - [x] Require normalized username and email for owner and invitation-based beneficiary registration
 - [x] Enforce global username/email uniqueness atomically in the existing in-memory account repository
 - [x] Consume beneficiary invitations in the same repository operation as account insertion
@@ -253,20 +253,30 @@ Status key: `[ ]` not started, `[~]` in progress, `[x]` done and tested, `[!]` b
 - **Tests:** `python scripts/check_setup.py` passed; full suite `python -m pytest -q` (203 passed, 3 skipped)
 - **Verified by:** review pending
 
-### F10 – Letter of Wishes `[~]`
+### F10 - Letter of Wishes `[x]`
 - [x] Letter entries with recipient and policy-based release date
-- [x] Always-visible "not a legal will" disclaimer in entry and released/pre-release Q&A responses
-- [ ] Dedicated Letter of Wishes interface or mobile presentation
+- [x] "Not a legal will" disclaimer in letter entries and authorized released/pre-release Q&A responses
+- [x] Dedicated beneficiary Inbox section with original wording, sender/date, read status, and request-time release checks
+- [x] Authenticated list/detail/read routes use current Prolog policy, recipient identity, scopes, denials, and configured application date
+- [x] Pre-release existence is disclosed only when an independent Prolog existence grant permits it; AI receives no unreleased content
+- [x] Additive read-receipt migration and API/UI/Prolog regression coverage
 - **Paradigm:** Scripting API/grounded-QA boundary with Logic-based release rules
-- **Files changed:** `backend/app/errors/base.py`, `backend/app/errors/__init__.py`, `backend/app/ai/citations.py`, `backend/app/routes/entries.py`, `backend/app/routes/ask.py`, `backend/app/services/grounded_qa.py`, `backend/scripts/demo_maria.py`, `backend/tests/test_api.py`, `backend/tests/test_grounded_qa.py`, `backend/tests/test_demo_maria.py`, `README.md`, `docs/api-and-configuration.md`
-- **Tests:** Disclaimers are tested on letter entry create/list, released and pre-release Q&A responses, demo output, and neutral responses
+- **Files changed:** Existing LetterEntry/release facts and policy were reused; added `backend/app/routes/inbox.py`, `backend/app/services/released_letters.py`, `backend/migrations/versions/20261208_02_released_letter_reads.py`, recipient read-receipt persistence, Prolog pre-release existence enforcement, mobile Inbox/detail UI and API integration, focused tests, and API/access documentation
+- **Tests:** Backend Inbox, API, Prolog, AI-privacy, and SQL/migration focus: 91 passed. Mobile Inbox/Home/provider/API: 4 suites, 21 tests passed; changed-file ESLint and TypeScript passed.
+- **Open issues:** Migration is not deployed to a live database. No Android device or live database testing was performed.
 - **Verified by:** review pending
 
-### F11 – Mobile interface (Expo) `[ ]`
+### F11 Ã¢â‚¬â€œ Mobile interface (Expo) `[ ]`
 - [ ] Sign-in, write entries, policy builder (templates + plain-language preview + advanced editor), ask questions, cited answers, denied-access messages
 - [ ] Policy builder always generates policy text through the parser
 - **Note:** a mobile interface is a listed extra. Confirm with instructor first.
 - **Editor quality work (F11g):** Diary/letter actions now drop the safe-area and content bottom padding while the keyboard is visible, and unsaved changes use a custom ENNOVA-styled modal; all 19 editor tests pass. Workspace typecheck still reports existing dependency and icon-prop errors, and Android-device checks remain outstanding. See `FRONTEND_PROGRESS.md`.
+- **Beneficiary invitation UI (F11g):** Access-scope controls and the separate accepted-beneficiaries listing are removed from the People screen. Sent/received invitation tabs remain, and accepted/pending relationships are still blocked from duplicate invitations. See `FRONTEND_PROGRESS.md`.
+- **Beneficiary search modal (F11g):** The account-search modal now avoids the keyboard, respects safe-area insets, and displays its form errors inside the modal. Eight focused People tests, changed-file ESLint, and TypeScript pass; real-device keyboard behavior remains unverified. See `FRONTEND_PROGRESS.md`.
+- **Journal category tabs (F11g):** Diary/Letter category tabs now match the People page’s selected/unselected segmented style. Five focused Journal tests, changed-file ESLint, and TypeScript pass. See `FRONTEND_PROGRESS.md`.
+- **Global pull-to-refresh (F11g):** Native pull-to-refresh is wired to existing loaders on Home, Journal, People/invitations, Policy beneficiaries, Profile, and API Entry Detail. Cached content remains visible on failures and concurrent refreshes are coalesced. Seven focused suites (29 tests), changed-file ESLint, and TypeScript pass; the full mobile suite still has 9 unrelated assistant/chat failures, and full lint reports existing issues in login and FloatingChatWidget. See `FRONTEND_PROGRESS.md`.
+- **Home Inbox (F10/F11g):** The Home envelope opens the connected Released Letters Inbox. Authenticated requests show only Prolog-authorized releases, original content, read state, and an unread badge. No ordinary messages are mixed into this section. See `FRONTEND_PROGRESS.md`.
+- **Policy builder (F11d):** Replaced duplicate custody/Trustee controls with read-only Dead Man's Switch status from the existing API and a Settings link. Added a plain-language policy summary and safe-area-aware tab-bar clearance while retaining full-source confirmation. Focused policy tests: 12 passed; typecheck passed. See `FRONTEND_PROGRESS.md`.
 
 ---
 
@@ -278,14 +288,14 @@ Each needs: paradigm stated, follows access protocol, tested, AI-code verificati
 |---|---|---|---|---|
 | Android app (Expo) | n/a (interface) | [ ] | [ ] | `[ ]` |
 | Biometric app lock | n/a (platform) | [ ] | [ ] | `[ ]` |
-| Dead-man's-switch check-in (starts death trigger) | Logic / Scripting | [ ] | [ ] | `[ ]` |
+| Dead Man's Switch check-in and Trustee reports (never auto-starts Death Trigger) | Logic / Scripting | [x] | [x] | `[~]` |
 | Document vault (PDF/DOCX) | Scripting | [ ] | [ ] | `[ ]` |
 | "Never share" entry marker | Logic | [ ] | [ ] | `[ ]` |
 | Markdown export | Functional | [ ] | [ ] | `[ ]` |
 | Semantic search (embeddings) | Scripting | [ ] | [ ] | `[ ]` |
 
 ## Out of scope (state in design report)
-Device trust, recovery codes, password reset, full trustee verification workflow.
+Device trust, recovery codes, password reset, and independent real-world death verification.
 
 ---
 
@@ -335,3 +345,45 @@ Device trust, recovery codes, password reset, full trustee verification workflow
 | Week | What was done | Next |
 |---|---|---|
 | 1 | Brainstormed components, paradigms, access model; created Copilot instructions and this tracker | F0 foundation |
+
+### Beneficiary access scopes - Backend integration [x]
+- [x] Add `MENTIONED_ONLY` and `ALL_ENTRIES` to relationship and invitation domain records and SQL models.
+- [x] Add a forward-only migration with existing relationships initialized to `MENTIONED_ONLY`; backfill older beneficiary accounts that lack relationship rows.
+- [x] Send persisted explicit beneficiary selections and configured scopes to Prolog; keep grants, denials, registration, letter restrictions, and fail-closed behavior in the authorization path.
+- [x] Add invitation scope input, owner scope read/update API, registered-beneficiary mention validation, and mobile owner controls.
+- [x] Add scope-specific Prolog, grounded-Q&A retrieval, API, and migration tests.
+- **Verification:** backend suite 323 passed; focused mobile Beneficiaries tests 3 passed; TypeScript passed; ESLint passed for the changed screen and test. Repository-wide mobile lint still reports existing issues in other files.
+
+### Light Fix save review (2026-12-08)
+- [x] Added an authenticated preview request that runs the existing writing service before an entry is created.
+- [x] Confirmation saves the exact original in the immutable, hash-chained entry and appends the reviewed suggestion as a digest-bound Light Fix derived version without a second model call.
+- [x] Owner entry detail returns the derived Light Fix when available and retains the exact original content.
+- [x] Added API coverage for preview-without-save, confirmed persistence, and model failure before save.
+- **Paradigm:** Functional immutable entry/hash pipeline with OOP writing service and scripting API boundary.
+- **Verification:** `python -m pytest tests/test_api.py tests/test_writing_modes.py -q` (46 passed); focused mobile entry suites (26 tests), TypeScript, changed-file ESLint, and `git diff --check` passed. See `FRONTEND_PROGRESS.md` for mobile results.
+
+### Performance audit and Journal request reduction (2026-12-14)
+- [x] Audited Expo Router startup/navigation, in-memory auth, shared API/data providers, entry list/detail loading, backend app/model initialization, database pool configuration, and available exported assets.
+- [x] Removed eager per-entry detail fetching from Journal cards; the list now renders the metadata summary supplied by the existing list response. Full content is fetched by the detail route when opened, with backend authorization unchanged.
+- **Measured bottleneck:** Journal previously made one `/entries` request plus one `/entries/<id>` detail request per rendered API entry. It now makes one list request and zero detail requests until an entry is opened (N entries: N+1 requests reduced to 1, saving N list-time detail requests).
+- **Measurements:** Native cold startup, time to usable screen, navigation latency, live API latency, and database query latency were not measured; no device/live service instrumentation was available. Expo web export took 57.93 s on the initial run and 24.44 s on the subsequent run; these are build timings from different cache states, not app-startup measurements. Exported assets were about 2.60 MB total / 1.43 MB JavaScript; the Material Symbols font was about 976 KB and the app icon about 735 KB. No asset/dependency changes were made.
+- **Backend observations (not changed):** `/entries` returns every owner entry without pagination; SQL entry relationships are accessed while mapping records and may issue additional queries. The DB engine already has `pool_pre_ping` and `pool_recycle`. `create_app` constructs a shared configured model client during startup, but no model weights are loaded there; requests reuse that client. Query counts/timings and live AI initialization/first-response timings remain unmeasured.
+- **Verification:** Journal regression tests: 6 passed; frontend typecheck passed; ESLint passed on the two changed Journal files; production web export passed. Full frontend suite: 93 passed, 11 failed (the same 3 suites / 11 failures as baseline, with the added regression test passing). Full frontend lint remains at 6 errors and 4 warnings outside this change. Backend baseline: 330 passed; no backend files changed.
+- **Remaining:** Consider backend pagination and query-count measurement as a separate backend task; audit the large web font/icon assets before changing app branding; collect native-device startup/navigation/API timings before claiming runtime gains.
+- **Entry detail loading UI:** Updated the pending-detail view to follow the current entry title/date and content-panel layout, with available topic metadata and an accessible progress indicator. Focused detail tests: 7 passed; frontend typecheck passed. No backend/auth behavior changed; native visual verification remains pending.
+
+### Dead Man’s Switch and Trustee reports (approved project extra, 2026-12-14)
+- [x] Store server-timestamped Owner check-ins and enforce one Owner-scoped Trustee assignment to an existing registered non-Owner account.
+- [x] Detect the exact seven-consecutive-day threshold in an externally scheduled, idempotent backend job; record threshold and notification events.
+- [x] Persist generic Owner and Trustee alerts as recipient-scoped in-app notifications with unread counts and read state.
+- [x] Add Trustee status/report endpoints for safe, unable-to-contact, and pending death-confirmation attestations; only the Owner can resolve a pending death report.
+- [x] Return assigned Owner status to the Trustee dashboard, including the seven-day deadline and latest report.
+- [x] Keep inactivity and reports separate from the Owner-authenticated, password-and-phrase-confirmed testing Death Trigger; preserve policy freeze and Prolog authorization.
+- [x] Add Owner check-in/Trustee assignment/report resolution/testing UI, Trustee status/report UI, in-app notifications, migration, and controlled-clock regression tests.
+- **Design decision:** Seven days is Alaala’s chosen threshold, not a requirement specified by the handout. See `docs/dead-man-switch.md`.
+- **Verification:** Full backend suite: 336 passed, including notification persistence, recipient isolation, read transitions, and SQLite migration/backfill. Focused mobile notification/Home/Inbox/settings tests: 10 passed; typecheck, changed-file ESLint, and Expo web export passed. Full mobile suite: 104 passed, 10 failed in the existing FloatingChatWidget, Assistant, and People test suites. Full lint reports 6 errors and 4 warnings in existing Login, FloatingChatWidget, Assistant, and Policy files.
+- **Operational setup still required:** Run `flask --app run.py dead-man-switch-check` periodically from an external scheduler. Notifications are stored server-side and shown on the next app open or refresh; no remote delivery configuration is required.
+- **Paradigm:** Scripting orchestration with SQL persistence and Expo Router interface; existing Prolog authorization and diary paradigms are unchanged.
+- **Open limitation:** In-app notification visibility depends on the external scheduler running and the recipient opening or refreshing the app; missed check-ins still cannot trigger Legacy Mode.
+- **Trustee dashboard fix (2026-12-15):** Compute the Owner's check-in baseline before querying inactivity events. The regression test confirms an assigned Trustee receives the expected active status and deadline; backend full suite passes.
+- **Remote push removal (2026-12-15):** Removed Expo push registration, token endpoint, device permission UI, notification manager, and package/plugin configuration. Added persistent recipient-scoped in-app notifications and backfilled existing attempts without deleting legacy token/attempt tables.

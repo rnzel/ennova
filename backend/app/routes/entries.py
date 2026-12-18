@@ -19,11 +19,16 @@ MAX_ENTRY_LENGTH = 10_000
 
 
 def _entry_payload(record):
+    original_content = record.entry.original_content
+    preview = " ".join(original_content.split())
+    if len(preview) > 240:
+        preview = f"{preview[:237].rstrip()}..."
     payload = {
         "entry_id": record.entry.entry_id,
         "kind": record.entry.kind,
         "created_at": record.entry.created_at.isoformat(),
         "topics": list(record.topics),
+        "preview": preview,
     }
     payload["title"] = record.entry.title or record.entry.entry_id
     if isinstance(record.entry, LetterEntry):
@@ -76,6 +81,23 @@ def retry_writing_mode(entry_id):
     return jsonify(_writing_result_payload(result)), 200
 
 
+@entries_bp.post("/writing-mode-preview")
+@bearer_required(AccountRole.OWNER)
+def preview_writing_mode():
+    account = current_account()
+    if current_app.extensions["api_state"].is_triggered(account.owner_id):
+        raise PermissionError("operation unavailable")
+    body = json_body()
+    content = body.get("content")
+    if not isinstance(content, str) or not content.strip() or len(content) > MAX_ENTRY_LENGTH:
+        raise ValueError("entry content is invalid")
+    mode = body.get("writing_mode", "light_fix")
+    if mode not in ("light_fix", "review"):
+        raise ValueError("writing_mode is invalid")
+    result = current_app.extensions["writing_service"].preview(content, mode)
+    return jsonify(_writing_result_payload(result)), 200
+
+
 @entries_bp.post("/entries")
 @bearer_required(AccountRole.OWNER)
 def create_entry():
@@ -89,6 +111,12 @@ def create_entry():
         raise ValueError("writing_mode is invalid.")
     if mode_value not in ("verbatim", "light_fix", "review"):
         raise ValueError("writing_mode is invalid.")
+    confirmed_fix = body.get("processed_content")
+    if confirmed_fix is not None and (
+        mode_value not in ("light_fix", "review") or not isinstance(confirmed_fix, str)
+        or not confirmed_fix.strip() or len(confirmed_fix) > 10_000
+    ):
+        raise ValueError("processed_content is only valid for a confirmed AI writing suggestion.")
     mentioned = body.get("mentioned_account_ids", [])
     if (not isinstance(mentioned, list) or any(not isinstance(item, str) or not item for item in mentioned)
             or len(set(mentioned)) != len(mentioned)):
@@ -96,8 +124,17 @@ def create_entry():
     if account.account_id in mentioned:
         raise ValueError("The owner cannot be mentioned as another account.")
     account_repository = current_app.extensions["auth_service"]._repository
-    if any(account_repository.get_by_account_id(item) is None for item in mentioned):
-        raise ValueError("A mentioned account does not exist.")
+    registered_beneficiary_ids = {
+        beneficiary.account_id
+        for beneficiary in account_repository.list_for_owner(account.owner_id)
+        if beneficiary.role is AccountRole.BENEFICIARY
+    }
+    registered_beneficiary_ids.update(
+        relationship.account_id
+        for relationship in account_repository.list_relationships_for_owner(account.owner_id)
+    )
+    if any(item not in registered_beneficiary_ids for item in mentioned):
+        raise ValueError("Mentioned accounts must be registered beneficiaries of this owner.")
     entry_id = body["entry_id"]
     if not isinstance(entry_id, str) or not _ENTRY_ID_RE.fullmatch(entry_id):
         raise ValueError("entry_id is invalid.")
@@ -154,7 +191,10 @@ def create_entry():
         )
     except Exception:
         pass
-    processed = current_app.extensions["writing_service"].process(account.owner_id, entry_id, mode_value)
+    if confirmed_fix is not None:
+        processed = current_app.extensions["writing_service"].save_processed_content(account.owner_id, entry_id, mode_value, confirmed_fix)
+    else:
+        processed = current_app.extensions["writing_service"].process(account.owner_id, entry_id, mode_value)
     payload = _entry_payload(record)
     payload.update(_writing_result_payload(processed))
     payload["mentioned_account_ids"] = list(record.mentioned_account_ids)
@@ -227,4 +267,10 @@ def get_entry(entry_id):
         abort(404)
     if not service.verify(account.owner_id):
         raise TamperDetected({"reason": "hash-chain verification failed"})
-    return jsonify(_entry_detail_payload(record)), 200
+    payload = _entry_detail_payload(record)
+    versions = current_app.extensions["derived_version_repository"].list_for_entry(account.owner_id, entry_id)
+    processed_version = next((row for row in reversed(versions) if row["version"].mode_name in ("light_fix", "review")), None)
+    if processed_version is not None:
+        payload.update({"writing_mode": processed_version["version"].mode_name, "processed_content": processed_version["version"].text,
+                        "derived_version_id": processed_version["version_id"]})
+    return jsonify(payload), 200

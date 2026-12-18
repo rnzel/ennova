@@ -46,9 +46,6 @@ describe('policy source helpers', () => {
       accessLevel: 'existence',
       deniedLevel: 'none',
       selector: { kind: 'all' },
-      custodianId: '',
-      unavailableDays: '90',
-      trusteeId: '',
       writingMode: 'review',
     })).toBe('protocol maria:\n    allow existence\ndefault writing review\n')
 
@@ -62,6 +59,15 @@ describe('policy source helpers', () => {
       trusteeId: '',
       writingMode: 'verbatim',
     })).toContain('allow full_access for mentioning maria')
+  })
+
+  it('omits the default writing statement when no mode is supplied', () => {
+    expect(buildPolicySource({
+      beneficiaryId: 'maria',
+      accessLevel: 'existence',
+      deniedLevel: 'none',
+      selector: { kind: 'all' },
+    })).toBe('protocol maria:\n    allow existence\n')
   })
 
   it('rejects missing policy identifiers, tags, and invalid unavailability periods', () => {

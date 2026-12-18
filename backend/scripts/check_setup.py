@@ -115,6 +115,7 @@ def main() -> int:
             app_facts = AppFacts(
                 registered_people=("maria",),
                 death_triggered=True,
+                beneficiary_scopes=(("maria", "ALL_ENTRIES"),),
                 entries=(EntryFact("e_family", "diary"),),
                 entry_tags=(("e_family", "family"),),
             )

@@ -1,0 +1,6 @@
+﻿.git/
+backend/
+**/.pytest-run-derived/
+**/__pycache__/
+**/*.pyc
+**/.venv/

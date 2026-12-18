@@ -15,6 +15,7 @@ import jwt
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.domain.accounts import (
+    AccessScope,
     AccountRole,
     Invitation,
     UserAccount,
@@ -27,7 +28,7 @@ USERNAME_MIN_LENGTH = 3
 USERNAME_MAX_LENGTH = 64
 PASSWORD_MIN_LENGTH = 10
 PASSWORD_MAX_LENGTH = 128
-JWT_LIFETIME = timedelta(minutes=5)
+JWT_LIFETIME = timedelta(days=7)
 MAX_OUTSTANDING_INVITATIONS = 10
 LOGIN_DELAY_BASE_SECONDS = 1
 LOGIN_DELAY_MAX_SECONDS = 8
@@ -144,7 +145,8 @@ class AuthService:
         return account
 
     def create_invitation(
-        self, owner_id: str, person_id: str, expires_at: datetime
+        self, owner_id: str, person_id: str, expires_at: datetime,
+        access_scope: AccessScope = AccessScope.MENTIONED_ONLY,
     ) -> str:
         """Issue one hashed, owner-bound, expiring beneficiary invitation."""
         normalized_person_id = normalize_person_id(person_id)
@@ -169,6 +171,7 @@ class AuthService:
                 owner_id,
                 normalized_person_id,
                 expires_at,
+                access_scope=access_scope,
             ), now=now
         )
         return code
@@ -189,7 +192,7 @@ class AuthService:
         normalized = normalize_username(username)
         return self._repository.get_by_username(normalized) is None
 
-    def invite_existing_account(self, owner: UserAccount, target_account_id: str, relationship: str) -> Invitation:
+    def invite_existing_account(self, owner: UserAccount, target_account_id: str, relationship: str, access_scope: AccessScope = AccessScope.MENTIONED_ONLY) -> Invitation:
         """Issue a pending invitation to an existing account without creating it."""
         if owner.role is not AccountRole.OWNER or not isinstance(target_account_id, str):
             raise AuthenticationError({"reason": "owner_not_found"})
@@ -212,7 +215,7 @@ class AuthService:
             raise ValueError("invitation limit reached")
         person_id = "person_" + hashlib.sha256(target.account_id.encode()).hexdigest()[:24]
         code = secrets.token_urlsafe(32)
-        invitation = Invitation(self._hash_invitation(code), owner.account_id, person_id, now + timedelta(days=30), target_account_id=target.account_id, relationship=normalized_relationship)
+        invitation = Invitation(self._hash_invitation(code), owner.account_id, person_id, now + timedelta(days=30), target_account_id=target.account_id, relationship=normalized_relationship, access_scope=access_scope)
         self._repository.add_invitation(invitation, now=now)
         return invitation
 
@@ -437,7 +440,7 @@ class AuthService:
         }
         for relationship in repository.list_relationships_for_owner(owner_id):
             account = repository.get_by_account_id(relationship.account_id)
-            if account is not None and account.role is AccountRole.BENEFICIARY:
+            if account is not None:
                 registered.add(relationship.person_id.casefold())
         return tuple(sorted(registered))
 

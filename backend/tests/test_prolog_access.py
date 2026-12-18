@@ -73,6 +73,7 @@ ACTIVE_FACTS = AppFacts(
     letters=(("e_letter", "To my daughter"),),
     letter_release_dates=(("e_letter", date(2040, 5, 1)),),
     letter_recipients=(("e_letter", "maria"),),
+    beneficiary_scopes=(("maria", "ALL_ENTRIES"),),
 )
 
 
@@ -88,6 +89,8 @@ def _read_access_table() -> tuple[dict[str, str], ...]:
     lines = ACCESS_TABLE_PATH.read_text(encoding="utf-8").splitlines()
     header: list[str] | None = None
     for line in lines:
+        if line.startswith("## Beneficiary scope"):
+            break
         if not line.startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip("|").split("|")]
@@ -180,6 +183,25 @@ def test_saved_letter_date_is_authoritative_and_recipient_is_required(
         ),
     )
     assert status == ("not_yet", "released", "none")
+
+
+def test_pre_release_status_requires_separate_existence_access(
+    bridge: PrologAccessBridge,
+):
+    release_only = parse(
+        'release letter "To my daughter" to maria when date >= 2040-05-01\n'
+    )
+    request = LetterStatusRequest("maria", "To my daughter", date(2040, 4, 30))
+    assert bridge.letter_status_many(release_only, ACTIVE_FACTS, (request,)) == ("none",)
+
+    existence_and_release = parse(
+        "protocol maria:\n"
+        '    may see existence of entries tagged "Letters"\n'
+        'release letter "To my daughter" to maria when date >= 2040-05-01\n'
+    )
+    assert bridge.letter_status_many(
+        existence_and_release, ACTIVE_FACTS, (request,)
+    ) == ("not_yet",)
 
 
 def test_letter_requires_policy_grant_and_deny_overrides_grant(
@@ -355,6 +377,7 @@ def test_bridge_transports_unicode_policy_atoms_as_utf8(bridge: PrologAccessBrid
         letters=(("letter_snowman", "Letter ☃"),),
         letter_release_dates=(("letter_snowman", date(2040, 5, 1)),),
         letter_recipients=(("letter_snowman", "maria"),),
+        beneficiary_scopes=(("maria", "ALL_ENTRIES"),),
     )
 
     assert bridge.can_access(

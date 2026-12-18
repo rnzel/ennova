@@ -1,4 +1,5 @@
-import { Link } from 'expo-router'
+import { useCallback } from 'react'
+import { Link, router, useFocusEffect } from 'expo-router'
 import { SymbolView } from 'expo-symbols'
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { AppScreen } from '@/components/AppScreen'
@@ -11,8 +12,30 @@ import { colors, minimumTouchTarget, spacing } from '@/constants/theme'
 export default function HomeScreen() {
   const { width, height } = useWindowDimensions()
   const compactLayout = width < 380 || height < 760 || (height > width && width / height < 0.5)
-  const { entries, refreshEntries, entriesLoading, entriesError } = useAppData()
+  const {
+    entries,
+    refreshEntries,
+    entriesLoading,
+    entriesError,
+    inboxUnreadCount,
+    refreshInboxLetters,
+    notificationUnreadCount,
+    refreshNotifications,
+  } = useAppData()
   const { accessToken, accountRole, username } = useAuth()
+  const refreshHome = useCallback(async () => {
+    await Promise.all([
+      accountRole === 'owner' ? refreshEntries() : Promise.resolve(),
+      refreshInboxLetters(),
+      refreshNotifications(),
+    ])
+  }, [accountRole, refreshEntries, refreshInboxLetters, refreshNotifications])
+
+  useFocusEffect(useCallback(() => {
+    void refreshInboxLetters()
+    void refreshNotifications()
+  }, [refreshInboxLetters, refreshNotifications]))
+
   const apiEntries = entries.filter((entry) => entry.source === 'api')
   const previewEntries = entries.filter((entry) => entry.source !== 'api')
   const visibleEntries = accessToken ? apiEntries : previewEntries
@@ -20,32 +43,83 @@ export default function HomeScreen() {
     .filter((entry) => entry.kind !== 'letter')
     .sort((left, right) => entryTimestamp(right) - entryTimestamp(left))
     .slice(0, 3)
-  const dashboardLoading = entriesLoading || (
+  const dashboardLoading = (entriesLoading && apiEntries.length === 0) || (
     Boolean(accessToken) && !entriesError && entries.length > 0 && apiEntries.length === 0
   )
 
   return (
-    <AppScreen backgroundColor={colors.canvas} compact={compactLayout}>
+    <AppScreen
+      backgroundColor={colors.canvas}
+      compact={compactLayout}
+      onRefresh={accessToken ? refreshHome : undefined}
+    >
       <View style={styles.dashboardGreeting}>
         <View style={styles.greetingRow}>
           <Text numberOfLines={1} style={styles.greetingText}>Hello, {username ?? 'there'}!</Text>
-          <Link href="/settings" asChild>
-            <Pressable
-              accessibilityRole="link"
-              accessibilityLabel="Open profile and settings"
-              style={({ pressed }) => [styles.profileMark, pressed && styles.profilePressed]}
-            >
-              <SymbolView
-                name={{ ios: 'person.crop.circle.fill', android: 'account_circle', web: 'account_circle' }}
-                tintColor={colors.teal}
-                size={35}
-                style={{
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              />
-            </Pressable>
-          </Link>
+          <View style={styles.headerActions}>
+            <View style={styles.inboxAction}>
+              <Pressable
+                accessibilityRole="link"
+                accessibilityLabel="Inbox"
+                accessibilityHint={inboxUnreadCount > 0 ? `${inboxUnreadCount} unread Letters of Wishes` : undefined}
+                onPress={() => router.push('/inbox')}
+                style={({ pressed }) => [styles.profileMark, pressed && styles.profilePressed]}
+              >
+                <SymbolView
+                  name={{ ios: 'envelope.fill', android: 'mail', web: 'mail' }}
+                  tintColor={colors.teal}
+                  size={28}
+                  style={{ alignItems: 'center', justifyContent: 'center' }}
+                />
+              </Pressable>
+              {inboxUnreadCount > 0 ? (
+                <View accessibilityElementsHidden pointerEvents="none" style={styles.unreadBadge}>
+                  <Text style={styles.unreadBadgeText}>
+                    {inboxUnreadCount > 99 ? '99+' : inboxUnreadCount}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+            <View style={styles.inboxAction}>
+              <Pressable
+                accessibilityRole="link"
+                accessibilityLabel="Notifications"
+                accessibilityHint={notificationUnreadCount > 0
+                  ? `${notificationUnreadCount} unread notifications`
+                  : undefined}
+                onPress={() => router.push('/notifications')}
+                style={({ pressed }) => [styles.profileMark, pressed && styles.profilePressed]}
+              >
+                <SymbolView
+                  name={{ ios: 'bell.fill', android: 'notifications', web: 'notifications' }}
+                  tintColor={colors.teal}
+                  size={28}
+                  style={{ alignItems: 'center', justifyContent: 'center' }}
+                />
+              </Pressable>
+              {notificationUnreadCount > 0 ? (
+                <View accessibilityElementsHidden pointerEvents="none" style={styles.unreadBadge}>
+                  <Text style={styles.unreadBadgeText}>
+                    {notificationUnreadCount > 99 ? '99+' : notificationUnreadCount}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+            <Link href="/settings" asChild>
+              <Pressable
+                accessibilityRole="link"
+                accessibilityLabel="Open profile and settings"
+                style={({ pressed }) => [styles.profileMark, pressed && styles.profilePressed]}
+              >
+                <SymbolView
+                  name={{ ios: 'person.crop.circle.fill', android: 'account_circle', web: 'account_circle' }}
+                  tintColor={colors.teal}
+                  size={28}
+                  style={{ alignItems: 'center', justifyContent: 'center' }}
+                />
+              </Pressable>
+            </Link>
+          </View>
         </View>
         <Text style={styles.greetingDescription}>
           Welcome to Ennova, your personal memory vault.
@@ -103,18 +177,21 @@ export default function HomeScreen() {
             <Text style={styles.stateDescription}>Your recent entries will appear here.</Text>
           </View>
         ) : entriesError ? (
-          <View style={styles.stateBox}>
-            <Text style={styles.stateTitle}>Memories couldn’t be loaded</Text>
-            <Text style={styles.stateDescription}>{entriesError}</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Retry loading memories"
-              onPress={() => void refreshEntries()}
-              style={styles.retryButton}
-            >
-              <Text style={styles.retryText}>Try again</Text>
-            </Pressable>
-          </View>
+          <>
+            <View style={styles.stateBox}>
+              <Text style={styles.stateTitle}>Memories couldn’t be loaded</Text>
+              <Text style={styles.stateDescription}>{entriesError}</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading memories"
+                onPress={() => void refreshEntries()}
+                style={styles.retryButton}
+              >
+                <Text style={styles.retryText}>Try again</Text>
+              </Pressable>
+            </View>
+            {recentEntries.map((entry) => <MemoryRow entry={entry} key={entry.id} />)}
+          </>
         ) : recentEntries.length === 0 ? (
           <View style={styles.stateBox}>
             <Text style={styles.stateTitle}>
@@ -153,6 +230,31 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: spacing.sm,
   },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  inboxAction: {
+    position: 'relative',
+  },
+  unreadBadge: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    minWidth: 17,
+    height: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 9,
+    paddingHorizontal: 3,
+    backgroundColor: colors.danger,
+  },
+  unreadBadgeText: {
+    color: colors.surface,
+    fontSize: 9,
+    fontWeight: '700',
+    lineHeight: 12,
+  },
   greetingText: {
     flex: 1,
     minWidth: 0,
@@ -177,10 +279,6 @@ const styles = StyleSheet.create({
     height: minimumTouchTarget,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: minimumTouchTarget / 2,
-    backgroundColor: colors.cyan,
   },
   profilePressed: {
     opacity: 0.75,

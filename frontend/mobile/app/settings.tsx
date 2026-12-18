@@ -1,19 +1,22 @@
 // Team: Roldan Jr. Bazares (Front End); Ranzel Jay Gobris (Lead Developer / Back End); Bart Jayson Lola (Q/A); Jallil Sultan (UI/UX Designer); Jezelle Gabion (Documentator)
 // Paradigm: Functional (local preference preview)
 
-import { useEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useRef, useState, type Ref } from 'react'
 import { router } from 'expo-router'
 import { Keyboard, Pressable, StyleSheet, Text, TextInput, View, type TextInputInstance } from 'react-native'
 import { SymbolView } from 'expo-symbols'
 import { AppScreen } from '@/components/AppScreen'
 import { PageTitle } from '@/components/PageTitle'
 import { Panel } from '@/components/Panel'
+import { ActionButton } from '@/components/ActionButton'
+import { DeadManSwitchPanel } from '@/components/DeadManSwitchPanel'
+import { TrusteeDashboardLink } from '@/components/TrusteeDashboardLink'
 import { colors } from '@/constants/theme'
 import { useAuth } from '@/context/AuthProvider'
 import { ApiError, apiRequest, type ApiAccount } from '@/services/api'
 
 export default function SettingsScreen() {
-  const { accessToken, username, logout, clearRejectedSession } = useAuth()
+  const { accessToken, username, accountRole, logout, clearRejectedSession } = useAuth()
   const [profileState, setProfileState] = useState<{
     token: string | null
     profile: ApiAccount | null
@@ -32,6 +35,8 @@ export default function SettingsScreen() {
   const [passwordSaving, setPasswordSaving] = useState(false)
   const newPasswordInput = useRef<TextInputInstance>(null)
   const confirmPasswordInput = useRef<TextInputInstance>(null)
+  const profileRequest = useRef<{ token: string; promise: Promise<void> } | null>(null)
+  const activeToken = useRef(accessToken)
 
   const submitPasswordChange = async () => {
     setPasswordError('')
@@ -74,32 +79,49 @@ export default function SettingsScreen() {
     }
   }
 
-  useEffect(() => {
+  const loadProfile = useCallback(async () => {
     if (!accessToken) return
+    if (profileRequest.current?.token === accessToken) {
+      await profileRequest.current.promise
+      return
+    }
 
-    let active = true
-    apiRequest<ApiAccount>('/auth/me', { token: accessToken })
-      .then((account) => {
-        if (active) setProfileState({ token: accessToken, profile: account, loading: false, error: '' })
-      })
-      .catch((error: unknown) => {
-        if (!active) return
+    const token = accessToken
+    setProfileState((current) => current.token === token
+      ? { ...current, loading: true, error: '' }
+      : { token, profile: null, loading: true, error: '' })
+    const request = (async () => {
+      try {
+        const account = await apiRequest<ApiAccount>('/auth/me', { token })
+        if (activeToken.current !== token) return
+        setProfileState({ token, profile: account, loading: false, error: '' })
+      } catch (error: unknown) {
+        if (activeToken.current !== token) return
         clearRejectedSession(error)
-        setProfileState({
-          token: accessToken,
-          profile: null,
+        setProfileState((current) => ({
+          token,
+          profile: current.token === token ? current.profile : null,
           loading: false,
           error: 'Your account details could not be loaded.',
-        })
-      })
-
-    return () => {
-      active = false
+        }))
+      }
+    })()
+    const requestRecord = { token, promise: request }
+    profileRequest.current = requestRecord
+    try {
+      await request
+    } finally {
+      if (profileRequest.current === requestRecord) profileRequest.current = null
     }
   }, [accessToken, clearRejectedSession])
 
+  useEffect(() => {
+    activeToken.current = accessToken
+  }, [accessToken])
+  useEffect(() => { void loadProfile() }, [loadProfile])
+
   return (
-    <AppScreen>
+    <AppScreen onRefresh={accessToken ? loadProfile : undefined}>
       <PageTitle
         title="Profile"
         description="View and manage your Ennova account."
@@ -135,7 +157,9 @@ export default function SettingsScreen() {
         </View>
         {profileError ? <Text style={styles.profileError}>{profileError}</Text> : null}
       </Panel>
-      <Panel>
+      {accessToken && accountRole === 'owner' ? <DeadManSwitchPanel /> : null}
+      <TrusteeDashboardLink />
+      {accessToken ? <Panel>
         <Text style={styles.securityTitle}>Change password</Text>
         <Text style={styles.securityDescription}>Use at least 10 characters for your new password.</Text>
         <PasswordField
@@ -175,8 +199,16 @@ export default function SettingsScreen() {
         >
           <Text style={styles.changePasswordText}>{passwordSaving ? 'Updating…' : 'Update password'}</Text>
         </Pressable>
-      </Panel>
-      <Pressable
+      </Panel> : (
+        <Panel>
+          <Text style={styles.securityTitle}>Sign in to manage your account</Text>
+          <ActionButton
+            label="Sign in"
+            onPress={() => router.push('/login')}
+          />
+        </Panel>
+      )}
+      {accessToken ? <Pressable
         accessibilityRole="button"
         accessibilityLabel="Sign out"
         onPress={() => {
@@ -191,7 +223,7 @@ export default function SettingsScreen() {
           size={18} style={{ alignItems: 'center', justifyContent: 'center' }} />
 
         <Text style={styles.signOutText}>Sign out</Text>
-      </Pressable>
+      </Pressable> : null}
     </AppScreen>
   )
 }

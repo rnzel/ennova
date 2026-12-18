@@ -49,12 +49,13 @@ Depends on F11b; backend F1, F2, F3, F6a.
 - [x] Write diary entries through the API; list and detail screens use API metadata instead of mock entries after sign-in
 - [x] No edit or delete UI: the vault is append-only
 - [x] Hint for `[[name]]` and `#tag` entry syntax
-- [~] Writing mode choice remains in the editor; the backend entry route does not accept or return writing-mode derived versions
+- [x] Light Fix now previews before saving, requires explicit confirmation, and keeps the reviewed suggestion as the displayed entry version while preserving original text
+- [x] Entry detail loading state now matches the updated viewing layout, showing available title/date/topic metadata and an accessible progress indicator while full content loads
 - [ ] Show a clear message when tampering or an unavailable summary is reported by the backend
 - **Paradigm:** n/a (interface)
 - **Files changed:** `frontend/mobile/services/api.ts`, `frontend/mobile/context/AppDataProvider.tsx`, `frontend/mobile/app/(tabs)/journal.tsx`, `frontend/mobile/app/entries/new.tsx`, `frontend/mobile/app/entries/[id].tsx`, `frontend/mobile/types.ts`
 - **Tests:** pending
-- **Open issues:** The backend list route returns entry metadata only, with no entry detail/content route or writing-mode/derived-summary fields. The UI explicitly shows metadata and unavailable content; it does not invent those values. Entry save is followed by best-effort summarization on the backend, so derived content may be missing; the UI must tolerate that.
+- **Open issues:** The entry list remains metadata-only; the detail route returns original and available Light Fix content. Best-effort summaries may still be missing; the UI tolerates this.
 - **Verified by:** pending
 
 ### F11d – Policy builder `[~]`
@@ -67,10 +68,14 @@ Depends on F11b; backend F4 (policy language), F5 (Prolog access), F9a.
 - [x] Reject invalid calendar dates before generating a release statement and prevent review of an empty source
 - [x] Show `PolicySyntaxError` line and column as a readable message
 - [x] Handle `policy_frozen` by disabling edits
-- [x] Builder covers tagged/mentioning selectors, may-see/deny, may-read/deny levels, release, custody, trustee, and default writing mode
+- [x] Builder covers beneficiary selectors and access/deny levels; Owner and Trustee status is read-only from the existing Dead Man's Switch API
+- [x] Removed the default writing mode control and default-writing statement from the Policy page
+- [x] Replaced duplicate custody and Trustee controls with Owner check-in/Trustee status and a link to manage them in Settings
+- [x] Added a plain-language access summary while retaining the complete policy source and full-replacement confirmation
+- [x] Added safe-area-aware scroll clearance above the floating tab navigation
 - **Paradigm:** Language design (UI feeds the policy language)
-- **Files changed:** `frontend/mobile/app/(tabs)/policy.tsx`, `frontend/mobile/context/AppDataProvider.tsx`, `frontend/mobile/__tests__/policy.test.tsx`
-- **Tests:** `npm test` (9 suites, 38 tests), lint, and typecheck pass. Ten valid generated/template/test sources parsed with the backend parser; the intentionally malformed preserved-source fixture was rejected as expected.
+- **Files changed:** `frontend/mobile/app/(tabs)/policy.tsx`, `frontend/mobile/services/policySource.ts`, `frontend/mobile/services/policySource.test.ts`, `frontend/mobile/context/AppDataProvider.tsx`, `frontend/mobile/__tests__/policy.test.tsx`
+- **Tests:** Focused policy/helper tests: 2 suites, 12 passed; typecheck passed; changed-file ESLint has 0 errors and the existing BOM warning. Full suite: 99 passed, 10 failed in unrelated FloatingChat, People, and Assistant tests. Full lint remains blocked by 6 existing errors in login and FloatingChatWidget. No backend or Prolog rules changed.
 - **Open issues:** End-to-end verification against a running backend remains pending.
 - **Verified by:** lint/typecheck pending teammate review
 
@@ -100,7 +105,7 @@ Depends on F11b; backend F7, F7a, F7c–F7e, F8, F9a.
 - **Open issues:** Backend owner `/ask` returns the neutral reply until Prolog exposes an `owner/1` fact. Groq calls use hosted inference, so UI timeouts matter. Current assistant screen is a simulated local form.
 - **Verified by:** pending
 
-### F10 – Letter of Wishes (front end) `[~]`
+### F10 – Letter of Wishes (front end) `[x]`
 - [x] Letter entry screen with recipient and release date
 - [x] Always-visible "not a legal will" disclaimer
 - [x] Validate strict policy person IDs and real calendar dates; warn without blocking for past dates
@@ -109,13 +114,18 @@ Depends on F11b; backend F7, F7a, F7c–F7e, F8, F9a.
 - [x] Show the letter-specific duplicate-title message and the server disclaimer on API letter records
 - [x] Confirm full-source replacement before policy publishing; keep unauthenticated use preview-only
 - [x] Share a person-ID helper between letter validation and policy templates
+- [x] Connect Home Inbox to the authenticated Released Letters API with pull-to-refresh, loading/empty/error states, read/unread status, and unread badge
+- [x] Display the owner's original letter wording, sender, release date, and required legal disclaimer
 - **Paradigm:** n/a (interface)
-- **Files changed:** `frontend/mobile/services/policySource.ts`, `frontend/mobile/components/PolicyPublishManager.tsx`, `frontend/mobile/context/AppDataProvider.tsx`, `frontend/mobile/app/_layout.tsx`, `frontend/mobile/app/entries/new.tsx`, `frontend/mobile/app/entries/[id].tsx`, `frontend/mobile/app/(tabs)/policy.tsx`, API/data types, and focused tests
-- **Tests:** `npm test` (8 suites, 34 tests passed); `npm run lint` and `npm run typecheck` pass. Three generated full policy sources parsed successfully with the backend parser.
-- **Open issues:** End-to-end verification against the real backend: pending. Authenticated owners should start from an empty policy in F11d because the app cannot read the active backend source. Beneficiary types do not expose person IDs; a recipient picker remains a later improvement.
+- **Files changed:** Existing letter form, policy source helpers, `AppDataProvider`, API types, Home Inbox, Inbox list/detail routes, stack registration, and focused tests
+- **Tests:** Focused Inbox/Home/provider/API run: 4 suites, 21 tests passed. Changed-file ESLint and `npm run typecheck` passed.
+- **Open issues:** Live database migration and native-device validation remain pending.
 - **Verified by:** pending
 
 ### F11g – Front end quality: tests and accessibility `[~]`
+- [x] Journal API entries now include a bounded text preview, and cards display the saved entry preview while retaining the existing detail-route tap behavior
+- [x] Updated the welcome route to reuse the app's light canvas, branded header, white card surfaces, navy typography, and teal action styling
+- [x] Redirect authenticated users away from the welcome route so hardware/app back navigation cannot return them to the sign-in entry flow
 - [x] Agree on Jest, `jest-expo`, and React Native Testing Library; approval received 2026-11-21
 - [x] Focused tests cover API request/error behavior, auth/logout, journal search/filter, policy generation, login/registration, Letter of Wishes, assistant authorization/citations/retry, invitation preview/issuance, and network/timeout errors
 - [~] Added accessible names/roles/states to reviewed controls, keyboard avoidance and scrolling, and 44-point navigation targets; larger system-font/device validation remains pending
@@ -126,10 +136,13 @@ Depends on F11b; backend F7, F7a, F7c–F7e, F8, F9a.
 - [~] Attempted a 320×568 viewport check across the routes; the browser DOM showed no horizontal overflow, but the web preview rendered without React Native styles. The minimum target is now 360×640 logical points; real small-phone check remains pending
 - [x] `npm test -- --watch=false`, `npm run lint`, and `npm run typecheck` pass (2026-11-22)
 - [x] Current full frontend validation: `npm test` (11 suites, 46 tests), `npm run lint`, and `npm run typecheck` pass (2026-11-25)
+- [x] Added native pull-to-refresh for Home, Journal, People/invitations, Policy beneficiaries, Profile, and API Entry Detail; cached content is retained on failures and overlapping refresh requests are coalesced. Assistant conversation history remains local-only with no history endpoint, and static screens and unsaved-entry forms are excluded.
+- **Refresh validation (2026-12-08):** 7 focused suites, 29 tests, changed-file ESLint, and `npm run typecheck` pass. Full mobile suite: 84 passed, 9 failures in the existing Assistant/FloatingChatWidget tests. Full Expo lint remains blocked by unrelated findings in `login.tsx` and `FloatingChatWidget.tsx`; native-device gesture checks remain pending.
+- [x] Connected the Home Inbox icon to a Released Letters list and original-content detail route; show read state, legal disclaimer, request-time API refresh, and an unread badge
 - **Paradigm:** n/a (quality)
 - **Files changed:** `frontend/mobile/package.json`, `frontend/mobile/tsconfig.json`, `frontend/mobile/services/api.test.ts`, `frontend/mobile/context/AuthProvider.test.tsx`, `frontend/mobile/__tests__/assistant.test.tsx`, `frontend/mobile/__tests__/people.test.tsx`, `frontend/mobile/__tests__/journal.test.tsx`, `frontend/mobile/__tests__/policy.test.tsx`, `frontend/mobile/__tests__/entry-form.test.tsx`, `frontend/mobile/__tests__/login.test.tsx`, reviewed app screens, `frontend/mobile/app/entries/new.tsx`, `frontend/mobile/components/AppScreen.tsx`, `frontend/mobile/components/ActionButton.tsx`, `frontend/mobile/components/Brand.tsx`, `frontend/mobile/components/EntryRow.tsx`, `frontend/mobile/components/PageTitle.tsx`, `frontend/mobile/constants/theme.ts`
 - **Tests:** `npm test -- --watch=false` (11 passed); `npm run lint` and `npm run typecheck` pass (2026-11-22)
-- **Open issues:** This remains a focused pass, not a full-app accessibility certification. Real small-phone and larger-font checks at 360×640, teammate verification (Bart), and team confirmation of the supported Node.js range remain pending.
+- **Open issues:** This remains a focused pass, not a full-app accessibility certification. Real small-phone and larger-font checks at 360×640, teammate verification (Bart), and team confirmation of the supported Node.js range remain pending. No Android device check was performed for Inbox.
 - **Verified by:** pending
 
 ### F11 – Mobile interface (Expo) overall `[~]`
@@ -147,9 +160,10 @@ Each needs: paradigm stated, follows access protocol, tested, AI-code verificati
 |---|---|---|---|---|
 | Android app (Expo) | n/a (interface) | [ ] | [ ] | `[~]` skeleton exists, approval pending |
 | Biometric app lock | n/a (platform) | [ ] | [ ] | `[ ]` |
+| Dead Man's Switch mobile screens and push opt-in | Scripting | [x] | [x] | `[~]` Implemented; EAS project/push credentials and native-device verification pending |
 
 ## Out of scope (state in design report)
-Device trust, recovery codes, password reset, full trustee verification workflow. Do not build screens for these.
+Device trust, recovery codes, password reset, and independent real-world death verification. Trustee status/report screens are part of the instructor-approved Dead Man's Switch extra.
 
 ---
 
@@ -214,6 +228,26 @@ F11g editor keyboard spacing (2026-12-03): verified the keyboard-spacing regress
 
 F11g discard modal (2026-12-03): replaced the editor's native alert with a responsive modal matching ENNOVA's modal styles and ActionButton controls. The focused editor test file (19 tests) and changed-file lint pass; workspace typecheck and native-device navigation checks remain pending.
 
+F11g beneficiary invitations (2026-12-08): removed access-scope controls and the separate accepted-beneficiaries listing from the People screen. Added sent/received invitation views, with beneficiaries limited to received invitations. Accepted beneficiary data is still loaded to prevent duplicate invitations, but is no longer shown in a separate section.
+
+F11g beneficiary search modal (2026-12-08): added keyboard avoidance and safe-area inset padding; search and invite errors now render inside the modal. Relationship validation/modal regression test added. People tests: 8 passed; changed-file ESLint and TypeScript pass. Real-device keyboard behavior remains unverified.
+
+F11g Journal category tabs (2026-12-08): updated Diary and Letter category controls to match the People page segmented-tab styling while preserving selection and filtering behavior. Journal tests: 5 passed; changed-file ESLint and TypeScript pass.
+
+F11g global pull-to-refresh (2026-12-08): added native refresh controls to Home, Journal, People/invitations, Policy beneficiaries, Profile, and API Entry Detail, reusing existing fetchers. Entry-list/detail caches are retained on refresh failures; overlapping requests are coalesced. Seven focused suites (29 tests), changed-file ESLint, and TypeScript pass. The full suite has 9 existing assistant/chat failures; full lint has unrelated existing errors in login and FloatingChatWidget. No native-device gesture check was performed.
+
+F10 Released Letters Inbox (2026-12-08): connected the existing Home envelope to `/inbox`, displaying only authenticated Prolog-released Letters of Wishes. The detail route serves original wording, sender/release metadata, disclaimer, read status, and a persisted unread count; Inbox refresh reuses `AppDataProvider`, and Home displays a count badge. Backend tests verify release-day boundaries, recipient/owner isolation, explicit denials, Prolog failure, and read-state idempotence. Live DB migration and Android-device validation remain pending.
+
+F11c Light Fix review (2026-12-08): added a pre-save backend preview and a review modal with Back to Edit and Continue & Save. Confirmation sends the exact original plus the approved suggestion; the detail view defaults to the derived Light Fix and toggles the original. Focused mobile tests: 26 passed; changed-file ESLint and TypeScript passed. Backend API/writing-mode tests: 46 passed. No device check performed.
+
+F11g performance audit (2026-12-14): Journal cards no longer fetch each entry's full detail for a list preview; they render the safe metadata summary from `/entries`, and full content remains loaded only on detail navigation. For N rendered API entries, list-time requests changed from 1+N to 1 (N fewer detail requests). A focused test verifies no `/entries/<id>` calls during list rendering. Web export completed; initial/subsequent build times were 57.93s/24.44s across different cache states and are not runtime startup measurements. Exported web assets measured ~2.60 MB total (~1.43 MB JavaScript), including a ~976 KB Material Symbols font and ~735 KB app icon; assets were not changed. No native cold-start, navigation, live API, or live database timings were available. Full mobile tests: 93 passed, 11 failed in the same three pre-existing failing suites as baseline. Full lint still reports 6 errors and 4 warnings outside the changed Journal files; typecheck and changed-file ESLint pass. Backend pagination/query counts, asset review, and small-device profiling remain follow-up work.
+
+F11c entry detail loading UI (2026-12-14): aligned the loading state with the updated entry-detail title/date and content-panel layout, retaining list metadata while showing an accessible activity indicator until authorized detail retrieval completes. Entry-detail tests: 7 passed; typecheck passes. Targeted ESLint reports the existing `refreshDetail` callback dependency warning in the already-modified detail screen; no new lint issue was introduced. No native-device visual check was performed.
+
+Dead Man's Switch UI (2026-12-14): added the Owner settings panel for explicit server-recorded check-in, one registered Trustee assignment, pending report review/resolution, and the password/phrase-confirmed testing-only Death Trigger; added the assigned Trustee status/report screen. Remote push registration and notification-tap handling were subsequently removed in favor of persistent in-app notifications (see the replacement entry below).
+
+In-app notifications replacement (2026-12-15): removed Expo push registration, device permission UI, notification manager, push token API, dependency, and plugin. Backend scheduler events now persist generic Owner/Trustee alerts; authenticated list/read APIs enforce recipient scope, and existing attempts are backfilled without deleting legacy records. Added the Notifications route, Home unread badge, refresh/read state, empty/loading/error states, and navigation to the relevant DMS screen. Follow-up ensures every page focus refetches notifications. Backend suite: 336 passed; focused mobile notification/Home/Inbox/settings tests: 11 passed; typecheck, changed-file ESLint, and Expo web export passed. Full mobile suite: 105 passed/10 failed in the existing FloatingChatWidget, Assistant, and People suites; full lint reports 6 errors and 4 warnings in existing Login, FloatingChatWidget, Assistant, and Policy files. No native-device check was performed.
+
 ## Consolidated next steps
 
 1. Continue F11g:
@@ -221,11 +255,14 @@ F11g discard modal (2026-12-03): replaced the editor's native alert with a respo
    - Remaining measured text-color pairs pass 4.5:1; verify every screen and larger system fonts on a real device at 360×640 logical points and obtain teammate verification (Bart).
    - Do not claim full-app accessibility certification without a complete device and screen audit.
    - Keep `npm test`, `npm run lint`, and `npm run typecheck` passing.
+   - Measure native cold startup, first usable screen, and tab/detail navigation on a representative device; optimize only after collecting a repeatable baseline.
 2. Continue F11c:
    - Represent derived versions and unavailable/tampered summaries only if backend routes provide those fields.
    - Keep the append-only vault with no edit/delete controls.
 3. Confirm backend behavior for Letter of Wishes date storage; do not imply the entry endpoint persisted a release date.
-4. Before PR:
+4. Propose a separate backend task for paginating `/entries` and measuring SQL query counts/timings; frontend work must not alter Prolog authorization or protected-content ordering.
+5. Review the exported web font/icon sizes and check Expo-compatible alternatives before changing branding or dependencies.
+6. Before PR:
    - Run `npm run lint` and `npm run typecheck`.
    - Fill reviewer/verifier names in this tracker and `docs/ai-use-log.md`.
    - Record the verified Expo web/mobile demo and open the frontend PR.

@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react'
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+﻿import { router } from 'expo-router'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context'
 import { AppScreen } from '@/components/AppScreen'
 import { PageTitle } from '@/components/PageTitle'
 import { Panel } from '@/components/Panel'
@@ -7,10 +9,11 @@ import { PreviewNotice } from '@/components/PreviewNotice'
 import { useAppData } from '@/context/AppDataProvider'
 import { useAuth } from '@/context/AuthProvider'
 import { colors, spacing } from '@/constants/theme'
-import { ApiError, apiRequest, type BeneficiaryRecipient } from '@/services/api'
+import { ApiError, apiRequest, type BeneficiaryRecipient, type DeadManSwitchStatus } from '@/services/api'
 import { buildPolicySource, type PolicyAccessLevel, type PolicySelector } from '@/services/policySource'
 
 type PermissionChoice = { value: PolicyAccessLevel; title: string; description: string }
+type BeneficiaryPolicySettings = { selectorKind: 'all' | 'mentioning'; accessLevel: PolicyAccessLevel; deniedLevel: PolicyAccessLevel }
 
 const permissionChoices: PermissionChoice[] = [
   { value: 'none', title: 'No access', description: 'This policy grants no access.' },
@@ -26,10 +29,24 @@ const denyChoices: PermissionChoice[] = [
   { value: 'full_access', title: 'Hide original text', description: 'Deny verbatim access while allowing lower levels.' },
 ]
 
+const switchStatusLabels: Record<DeadManSwitchStatus['status'], string> = {
+  active: 'Active',
+  check_in_overdue: 'Check-in overdue',
+  trustee_notified: 'Trustee notified',
+  report_pending: 'Trustee report pending',
+  legacy_mode: 'Legacy Mode active',
+}
+
+function displayPolicyDate(value: string | null): string {
+  if (!value) return 'Not yet recorded'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? 'Unavailable' : date.toLocaleString()
+}
+
 export default function PolicyScreen() {
-  const { accessToken, clearRejectedSession } = useAuth()
+  const { accessToken, accountRole, clearRejectedSession } = useAuth()
+  const insets = useContext(SafeAreaInsetsContext)
   const {
-    entries,
     requestPolicyConfirmation,
     policyFrozen,
     isPublishingPolicy,
@@ -44,63 +61,112 @@ export default function PolicyScreen() {
   const people = peopleState.token === accessToken ? peopleState.results : []
   const peopleLoading = Boolean(accessToken) && peopleState.token !== accessToken
   const peopleError = peopleState.token === accessToken ? peopleState.error : ''
+  const peopleRequest = useRef<{ token: string; promise: Promise<void> } | null>(null)
+  const activeToken = useRef(accessToken)
+  const [deadManState, setDeadManState] = useState<{
+    token: string | null
+    status: DeadManSwitchStatus | null
+    error: string
+  }>({ token: null, status: null, error: '' })
+  const currentDeadManState = deadManState.token === accessToken
+    ? deadManState
+    : { token: accessToken, status: null, error: '' }
+  const deadManLoading = Boolean(
+    accessToken && accountRole === 'owner' && deadManState.token !== accessToken,
+  )
   const [beneficiaryId, setBeneficiaryId] = useState('')
-  const [selectorKind, setSelectorKind] = useState<'all' | 'tag' | 'mentioning'>('all')
-  const [selectedTag, setSelectedTag] = useState('')
+  const [selectorKind, setSelectorKind] = useState<'all' | 'mentioning'>('all')
   const [accessLevel, setAccessLevel] = useState<PolicyAccessLevel>('none')
   const [deniedLevel, setDeniedLevel] = useState<PolicyAccessLevel>('none')
-  const [custodianId, setCustodianId] = useState('')
-  const [unavailableDays, setUnavailableDays] = useState('90')
-  const [trusteeId, setTrusteeId] = useState('')
-  const [writingMode, setWritingMode] = useState<'verbatim' | 'light_fix' | 'review'>('light_fix')
+  const [beneficiarySettings, setBeneficiarySettings] = useState<Record<string, BeneficiaryPolicySettings>>({})
+  const [beneficiaryModalVisible, setBeneficiaryModalVisible] = useState(false)
   const [advancedVisible, setAdvancedVisible] = useState(false)
   const [generationError, setGenerationError] = useState('')
 
-  useEffect(() => {
+  const loadPeople = useCallback(async () => {
     if (!accessToken) return
-    let active = true
-    apiRequest<{ results: BeneficiaryRecipient[] }>('/auth/beneficiaries', { token: accessToken })
-      .then(({ results }) => {
-        if (!active) return
+    if (peopleRequest.current?.token === accessToken) {
+      await peopleRequest.current.promise
+      return
+    }
+
+    const request = (async () => {
+      setPeopleState((current) => current.token === accessToken ? { ...current, error: '' } : current)
+      try {
+        const { results } = await apiRequest<{ results: BeneficiaryRecipient[] }>('/auth/beneficiaries', { token: accessToken })
+        if (activeToken.current !== accessToken) return
         setPeopleState({ token: accessToken, results, error: '' })
-        setBeneficiaryId((current) => current || results[0]?.recipient_id || '')
-      })
-      .catch((error: unknown) => {
-        if (!active) return
+        setBeneficiaryId((current) => results.some((person) => person.recipient_id === current) ? current : results[0]?.recipient_id || '')
+      } catch (error: unknown) {
+        if (activeToken.current !== accessToken) return
         clearRejectedSession(error)
-        setPeopleState({
+        setPeopleState((current) => ({
           token: accessToken,
-          results: [],
+          results: current.token === accessToken ? current.results : [],
           error: error instanceof ApiError ? error.message : 'Beneficiaries could not be loaded.',
-        })
-      })
-    return () => { active = false }
+        }))
+      }
+    })()
+    const requestRecord = { token: accessToken, promise: request }
+    peopleRequest.current = requestRecord
+    try {
+      await request
+    } finally {
+      if (peopleRequest.current === requestRecord) peopleRequest.current = null
+    }
   }, [accessToken, clearRejectedSession])
 
-  const availableTags = Array.from(new Set([
-    ...entries.flatMap((entry) => entry.topics ?? []).map((tag) => tag.trim()).filter(Boolean),
-    ...(entries.some((entry) => entry.kind === 'letter') ? ['Letters'] : []),
-  ])).sort((left, right) => left.localeCompare(right))
+  useEffect(() => {
+    activeToken.current = accessToken
+  }, [accessToken])
 
-  const selector: PolicySelector = selectorKind === 'tag'
-    ? { kind: 'tag', value: selectedTag }
-    : selectorKind === 'mentioning'
-      ? { kind: 'mentioning', value: beneficiaryId }
-      : { kind: 'all' }
+  const loadDeadManStatus = useCallback(async () => {
+    if (!accessToken || accountRole !== 'owner') return
+    try {
+      const status = await apiRequest<DeadManSwitchStatus>(
+        '/dead-man-switch/status',
+        { token: accessToken },
+      )
+      if (activeToken.current !== accessToken) return
+      setDeadManState({ token: accessToken, status, error: '' })
+    } catch (error: unknown) {
+      if (activeToken.current !== accessToken) return
+      clearRejectedSession(error)
+      setDeadManState({
+        token: accessToken,
+        status: null,
+        error: 'Owner check-in and Trustee status could not be loaded.',
+      })
+    }
+  }, [accessToken, accountRole, clearRejectedSession])
+
+  useEffect(() => {
+    void loadDeadManStatus()
+  }, [loadDeadManStatus])
+
+  useEffect(() => {
+    void loadPeople()
+  }, [loadPeople])
+
+  const refreshPolicyData = useCallback(async () => {
+    await Promise.all([loadPeople(), loadDeadManStatus()])
+  }, [loadDeadManStatus, loadPeople])
 
   let generated: { source: string; error: string }
   try {
+    const individualLines = Object.entries(beneficiarySettings).flatMap(([personId, settings]) => {
+      const personSelector: PolicySelector = settings.selectorKind === 'mentioning'
+        ? { kind: 'mentioning', value: personId }
+        : { kind: 'all' }
+      return buildPolicySource({
+        beneficiaryId: personId,
+        accessLevel: settings.accessLevel,
+        deniedLevel: settings.deniedLevel,
+        selector: personSelector,
+      }).split('\n').filter((line) => line.length > 0)
+    })
     generated = {
-      source: buildPolicySource({
-        beneficiaryId,
-        accessLevel,
-        deniedLevel,
-        selector,
-        custodianId,
-        unavailableDays,
-        trusteeId,
-        writingMode,
-      }),
+      source: individualLines.length ? `${individualLines.join('\n')}\n` : '',
       error: '',
     }
   } catch (error) {
@@ -109,6 +175,20 @@ export default function PolicyScreen() {
       error: error instanceof Error ? error.message : 'Review the policy selections.',
     }
   }
+
+  const policySummary = Object.entries(beneficiarySettings).map(([personId, settings]) => {
+    const personName = people.find((person) => person.recipient_id === personId)?.username ?? 'Linked beneficiary'
+    const permission = permissionChoices.find((choice) => choice.value === settings.accessLevel)
+    const scope = settings.selectorKind === 'mentioning' ? 'entries mentioning them' : 'all entries'
+    const restriction = denyChoices.find((choice) => choice.value === settings.deniedLevel)
+    const summary = settings.accessLevel === 'none'
+      ? 'No access is granted.'
+      : `${permission?.description ?? 'Access is limited by the saved policy'} Scope: ${scope}.`
+    return {
+      personId,
+      text: `${personName}: ${summary}${settings.deniedLevel === 'none' ? '' : ` Additional deny rule: ${restriction?.description ?? 'an explicit restriction applies.'}`}`,
+    }
+  })
 
   const outcomeMessage = policyPublishOutcome?.source === generated.source
     ? policyPublishOutcome.mode === 'preview'
@@ -128,37 +208,13 @@ export default function PolicyScreen() {
     </Pressable>
   )
 
-  const choosePerson = (
-    label: string,
-    current: string,
-    onChange: (id: string) => void,
-    optional = false,
-  ) => (
-    <View style={styles.group}>
-      <Text style={styles.fieldLabel}>{label}</Text>
-      <View style={styles.choiceRow}>
-        {optional ? select('', 'None', current, onChange) : null}
-        {people.map((person) => (
-          <Pressable
-            key={`${label}-${person.recipient_id}`}
-            accessibilityRole="button"
-            accessibilityState={{ selected: current === person.recipient_id, disabled: policyFrozen }}
-            disabled={policyFrozen}
-            onPress={() => { onChange(person.recipient_id); clearPolicyPublishOutcome(); setGenerationError('') }}
-            style={[styles.choice, current === person.recipient_id && styles.choiceSelected, policyFrozen && styles.disabled]}
-          >
-            <Text style={[styles.choiceText, current === person.recipient_id && styles.choiceTextSelected]}>{person.username}</Text>
-          </Pressable>
-        ))}
-      </View>
-    </View>
-  )
-
   return (
-    <AppScreen>
+    <AppScreen
+      contentBottomPadding={spacing.xl + (insets?.bottom ?? 0) + 76}
+      onRefresh={accessToken ? refreshPolicyData : undefined}
+    >
       <PageTitle
-        eyebrow="ACCESS CONTROL"
-        title="Your access policy"
+        title="Your Access Policy"
         description="Choose who can access your records and what they can see."
       />
       {!accessToken ? <PreviewNotice>Preview only. Sign in to choose linked beneficiaries and publish a policy.</PreviewNotice> : null}
@@ -170,140 +226,166 @@ export default function PolicyScreen() {
       ) : null}
 
       <Panel>
-        <Text style={styles.sectionTitle}>Beneficiary permissions</Text>
-        <Text style={styles.help}>Select a linked beneficiary. Their registered identity is used in the generated policy.</Text>
+        <Text style={styles.sectionTitle}>Beneficiaries</Text>
+        <Text style={styles.help}>Select a person to choose which entries they can access.</Text>
         {peopleLoading ? <Text style={styles.help}>Loading beneficiaries…</Text> : null}
         {peopleError ? <Text accessibilityRole="alert" style={styles.error}>{peopleError}</Text> : null}
         {accessToken && !peopleLoading && !peopleError && people.length === 0 ? (
           <Text style={styles.help}>Add and link beneficiaries from the Beneficiaries page before setting individual permissions.</Text>
         ) : null}
-        {people.length ? choosePerson('Beneficiary', beneficiaryId, setBeneficiaryId) : null}
-
-        <Text style={styles.fieldLabel}>Entries they may access</Text>
-        <View style={styles.choiceRow}>
-          {select('all', 'All entries', selectorKind, (value) => setSelectorKind(value as 'all' | 'tag' | 'mentioning'))}
-          {select('tag', 'By tag', selectorKind, (value) => setSelectorKind(value as 'all' | 'tag' | 'mentioning'))}
-          {select('mentioning', 'Mentioning beneficiary', selectorKind, (value) => setSelectorKind(value as 'all' | 'tag' | 'mentioning'))}
+        <View style={styles.beneficiaryList}>
+          {people.map((person) => {
+            const settings = beneficiarySettings[person.recipient_id]
+            const accessTitle = permissionChoices.find((choice) => choice.value === settings?.accessLevel)?.title ?? 'No access set'
+            return (
+              <Pressable
+                key={person.recipient_id}
+                accessibilityRole="button"
+                accessibilityLabel={person.username}
+                disabled={policyFrozen}
+                onPress={() => {
+                  const saved = beneficiarySettings[person.recipient_id]
+                  setBeneficiaryId(person.recipient_id)
+                  setSelectorKind(saved?.selectorKind ?? 'all')
+                  setAccessLevel(saved?.accessLevel ?? 'none')
+                  setDeniedLevel(saved?.deniedLevel ?? 'none')
+                  setBeneficiaryModalVisible(true)
+                }}
+                style={[styles.beneficiaryCard, policyFrozen && styles.disabled]}
+              >
+                <View style={styles.beneficiaryCopy}>
+                  <Text style={styles.beneficiaryName}>{person.username}</Text>
+                  <Text style={styles.help}>{person.relationship || 'Beneficiary'} · {accessTitle}</Text>
+                </View>
+                <Text style={styles.beneficiaryArrow}>›</Text>
+              </Pressable>
+            )
+          })}
         </View>
-        {selectorKind === 'tag' ? (
-          availableTags.length ? (
-            <View style={styles.choiceRow}>
-              {availableTags.map((tag) => (
-                <Pressable
-                  key={tag}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: selectedTag === tag, disabled: policyFrozen }}
-                  disabled={policyFrozen}
-                  onPress={() => { setSelectedTag(tag); clearPolicyPublishOutcome(); setGenerationError('') }}
-                  style={[styles.choice, selectedTag === tag && styles.choiceSelected, policyFrozen && styles.disabled]}
-                >
-                  <Text style={[styles.choiceText, selectedTag === tag && styles.choiceTextSelected]}>{tag}</Text>
-                </Pressable>
-              ))}
+      </Panel>
+
+      <Modal transparent visible={beneficiaryModalVisible} animationType="slide" onRequestClose={() => setBeneficiaryModalVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.beneficiaryModal}>
+            <View style={styles.modalHeading}>
+              <View style={styles.beneficiaryCopy}>
+                <Text style={styles.sectionTitle}>Policy for {people.find((person) => person.recipient_id === beneficiaryId)?.username ?? 'beneficiary'}</Text>
+                <Text style={styles.help}>Choose entries and access level for this person.</Text>
+              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel="Close beneficiary policy settings" onPress={() => setBeneficiaryModalVisible(false)} style={styles.closeButton}>
+                <Text style={styles.closeText}>×</Text>
+              </Pressable>
             </View>
-          ) : <Text style={styles.help}>No saved entry tags are available. Add a tag to an entry first.</Text>
-        ) : null}
-
-        <Text style={styles.fieldLabel}>Access level</Text>
-        <View style={styles.choiceColumn}>
-          {permissionChoices.map((choice) => (
-            <Pressable
-              key={`allow-${choice.value}`}
-              accessibilityRole="button"
-              accessibilityState={{ selected: accessLevel === choice.value, disabled: policyFrozen }}
-              disabled={policyFrozen}
-              onPress={() => { setAccessLevel(choice.value); clearPolicyPublishOutcome(); setGenerationError('') }}
-              style={[styles.permissionChoice, accessLevel === choice.value && styles.choiceSelected, policyFrozen && styles.disabled]}
-            >
-              <Text style={[styles.choiceText, accessLevel === choice.value && styles.choiceTextSelected]}>{choice.title}</Text>
-              <Text style={styles.help}>{choice.description}</Text>
+            <ScrollView style={styles.modalScroll} keyboardShouldPersistTaps="handled">
+            <Panel>
+              <Text style={styles.fieldLabel}>Entries they may access</Text>
+              <View style={styles.choiceRow}>
+                {select('all', 'All entries', selectorKind, (value) => setSelectorKind(value as 'all' | 'mentioning'))}
+                {select('mentioning', 'Mentioning them', selectorKind, (value) => setSelectorKind(value as 'all' | 'mentioning'))}
+              </View>
+              <Text style={styles.fieldLabel}>What they can see</Text>
+              <View style={styles.choiceColumn}>
+                {permissionChoices.map((choice) => (
+                  <Pressable key={`allow-${choice.value}`} accessibilityRole="button" accessibilityState={{ selected: accessLevel === choice.value, disabled: policyFrozen }} disabled={policyFrozen} onPress={() => { setAccessLevel(choice.value); clearPolicyPublishOutcome(); setGenerationError('') }} style={[styles.permissionChoice, accessLevel === choice.value && styles.choiceSelected, policyFrozen && styles.disabled]}>
+                    <Text style={[styles.choiceText, accessLevel === choice.value && styles.choiceTextSelected]}>{choice.title}</Text>
+                    <Text style={styles.help}>{choice.description}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Text style={styles.fieldLabel}>Deny or restrict</Text>
+              <Text style={styles.help}>Optional. A deny rule overrides an allow rule at the same or lower access level.</Text>
+              <View style={styles.choiceColumn}>
+                {denyChoices.map((choice) => (
+                  <Pressable key={`deny-${choice.value}`} accessibilityRole="button" accessibilityState={{ selected: deniedLevel === choice.value, disabled: policyFrozen }} disabled={policyFrozen} onPress={() => { setDeniedLevel(choice.value); clearPolicyPublishOutcome(); setGenerationError('') }} style={[styles.permissionChoice, deniedLevel === choice.value && styles.choiceSelected, policyFrozen && styles.disabled]}>
+                    <Text style={[styles.choiceText, deniedLevel === choice.value && styles.choiceTextSelected]}>{choice.title}</Text>
+                    <Text style={styles.help}>{choice.description}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </Panel>
+            </ScrollView>
+            <Pressable accessibilityRole="button" disabled={policyFrozen} onPress={() => { setBeneficiarySettings((current) => ({ ...current, [beneficiaryId]: { selectorKind, accessLevel, deniedLevel } })); clearPolicyPublishOutcome(); setGenerationError(''); setBeneficiaryModalVisible(false) }} style={[styles.publishButton, policyFrozen && styles.disabledButton]}>
+              <Text style={styles.publishText}>Save beneficiary settings</Text>
             </Pressable>
-          ))}
-        </View>
-
-        <Text style={styles.fieldLabel}>Deny or restrict</Text>
-        <Text style={styles.help}>A deny rule overrides an allow rule at the same or lower access level.</Text>
-        <View style={styles.choiceColumn}>
-          {denyChoices.map((choice) => (
-            <Pressable
-              key={`deny-${choice.value}`}
-              accessibilityRole="button"
-              accessibilityState={{ selected: deniedLevel === choice.value, disabled: policyFrozen }}
-              disabled={policyFrozen}
-              onPress={() => { setDeniedLevel(choice.value); clearPolicyPublishOutcome(); setGenerationError('') }}
-              style={[styles.permissionChoice, deniedLevel === choice.value && styles.choiceSelected, policyFrozen && styles.disabled]}
-            >
-              <Text style={[styles.choiceText, deniedLevel === choice.value && styles.choiceTextSelected]}>{choice.title}</Text>
-              <Text style={styles.help}>{choice.description}</Text>
-            </Pressable>
-          ))}
-        </View>
-      </Panel>
-
-      <Panel>
-        <Text style={styles.sectionTitle}>Custodian or trustee</Text>
-        <Text style={styles.help}>Custody records the configured unavailability threshold. It does not prove death or grant reading access.</Text>
-        {people.length ? choosePerson('Custodian', custodianId, setCustodianId, true) : null}
-        {custodianId ? (
-          <View style={styles.daysRow}>
-            <Text style={styles.fieldLabel}>Unavailable for (days)</Text>
-            <TextInput
-              accessibilityLabel="Unavailable days"
-              editable={!policyFrozen}
-              keyboardType="number-pad"
-              onChangeText={(value) => { setUnavailableDays(value); clearPolicyPublishOutcome(); setGenerationError('') }}
-              style={styles.daysInput}
-              value={unavailableDays}
-            />
           </View>
-        ) : null}
-        {people.length ? choosePerson('Optional trustee', trusteeId, setTrusteeId, true) : null}
-        <Text style={styles.help}>A trustee receives no access unless a separate permission allows it.</Text>
-      </Panel>
-
-      <Panel>
-        <Text style={styles.sectionTitle}>Default writing mode</Text>
-        <Text style={styles.help}>Choose how new writing is processed. Your original entry remains preserved.</Text>
-        <View style={styles.choiceColumn}>
-          {([
-            ['verbatim', 'Verbatim', 'Keep the text exactly as written.'],
-            ['light_fix', 'Light Fix', 'Apply light corrections while preserving the original.'],
-            ['review', 'Review', 'Show suggested edits for you to approve or reject.'],
-          ] as const).map(([value, title, description]) => (
-            <Pressable
-              key={value}
-              accessibilityRole="button"
-              accessibilityState={{ selected: writingMode === value, disabled: policyFrozen }}
-              disabled={policyFrozen}
-              onPress={() => { setWritingMode(value); clearPolicyPublishOutcome(); setGenerationError('') }}
-              style={[styles.permissionChoice, writingMode === value && styles.choiceSelected, policyFrozen && styles.disabled]}
-            >
-              <Text style={[styles.choiceText, writingMode === value && styles.choiceTextSelected]}>{title}</Text>
-              <Text style={styles.help}>{description}</Text>
-            </Pressable>
-          ))}
         </View>
+      </Modal>
+      <Panel>
+        <Text style={styles.sectionTitle}>Owner check-in and Trustee</Text>
+        <Text style={styles.help}>
+          These settings are managed in Settings and are separate from the Legacy Policy. A Trustee can report status but receives no diary access from that role.
+        </Text>
+        {accessToken && accountRole === 'owner' ? (
+          <>
+            {deadManLoading ? <Text style={styles.help}>Loading Owner and Trustee status…</Text> : null}
+            {currentDeadManState.error ? (
+              <Text accessibilityRole="alert" style={styles.error}>{currentDeadManState.error}</Text>
+            ) : null}
+            {currentDeadManState.status ? (
+              <View style={styles.statusBlock}>
+                <Text style={styles.statusText}>
+                  Status: {switchStatusLabels[currentDeadManState.status.status]}
+                </Text>
+                <Text style={styles.help}>
+                  Last Owner check-in: {displayPolicyDate(currentDeadManState.status.last_check_in_at)}
+                </Text>
+                <Text style={styles.help}>
+                  Next check-in deadline: {displayPolicyDate(currentDeadManState.status.next_deadline_at)}
+                </Text>
+                <Text style={styles.help}>
+                  Assigned Trustee: {currentDeadManState.status.trustee_username ?? 'None'}
+                </Text>
+              </View>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Manage check-ins and Trustee in Settings"
+              onPress={() => router.push('/settings')}
+              style={styles.settingsLink}
+            >
+              <Text style={styles.advancedText}>Manage check-ins and Trustee in Settings</Text>
+            </Pressable>
+          </>
+        ) : (
+          <Text style={styles.help}>The Owner can view and manage check-in and Trustee settings in Settings.</Text>
+        )}
+        <Text style={styles.help}>
+          Missed check-ins and Trustee reports do not activate Legacy Mode. Only the Owner-authorized, testing-only Death Trigger can activate it; Prolog then applies the saved policy, which is frozen. Access is denied by default, and explicit deny rules override allows.
+        </Text>
       </Panel>
 
       <Panel>
         <Text style={styles.sectionTitle}>Review policy</Text>
-        <Text style={styles.help}>The backend validates this generated policy before replacing the active one. Individual letters keep their own release date in the Letter Composer.</Text>
+        <Text style={styles.help}>
+          This Legacy Policy governs what beneficiaries may access after the Owner activates Legacy Mode. Prolog denies access by default, and explicit deny rules override allows.
+        </Text>
+        <View style={styles.summaryBlock}>
+          <Text style={styles.fieldLabel}>Plain-language summary</Text>
+          {policySummary.length ? policySummary.map((item) => (
+            <Text key={item.personId} style={styles.summaryText}>{item.text}</Text>
+          )) : (
+            <Text style={styles.help}>No beneficiary permissions are configured. Access remains denied by default.</Text>
+          )}
+        </View>
+        <Text style={styles.help}>
+          Review the complete generated policy source before replacing the whole active policy. Individual letters keep their own release date in the Letter Composer.
+        </Text>
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ selected: advancedVisible }}
           onPress={() => setAdvancedVisible((value) => !value)}
           style={styles.advancedToggle}
         >
-          <Text style={styles.advancedText}>{advancedVisible ? 'Hide' : 'Show'} advanced policy language</Text>
+          <Text style={styles.advancedText}>{advancedVisible ? 'Hide' : 'Show'} generated policy source</Text>
         </Pressable>
-        {advancedVisible ? <Text selectable style={styles.source}>{generated.source || 'Choose a beneficiary before granting or restricting access.'}</Text> : null}
+        {advancedVisible ? <Text selectable style={styles.source}>{generated.source || 'No policy statements have been generated yet.'}</Text> : null}
         {generationError || generated.error ? <Text accessibilityRole="alert" style={styles.error}>{generationError || generated.error}</Text> : null}
         {outcomeMessage ? <Text accessibilityRole="status" style={styles.success}>{outcomeMessage}</Text> : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Review and publish policy"
-          accessibilityState={{ disabled: policyFrozen || isPublishingPolicy || Boolean(generated.error) }}
-          disabled={policyFrozen || isPublishingPolicy || Boolean(generated.error)}
+          accessibilityState={{ disabled: policyFrozen || isPublishingPolicy || Boolean(generated.error) || !generated.source.trim() }}
+          disabled={policyFrozen || isPublishingPolicy || Boolean(generated.error) || !generated.source.trim()}
           onPress={() => {
             setGenerationError('')
             clearPolicyPublishOutcome()
@@ -311,7 +393,7 @@ export default function PolicyScreen() {
           }}
           style={[styles.publishButton, (policyFrozen || isPublishingPolicy || Boolean(generated.error)) && styles.disabledButton]}
         >
-          <Text style={styles.publishText}>{isPublishingPolicy ? 'Submitting…' : 'Review policy replacement'}</Text>
+          <Text style={styles.publishText}>{isPublishingPolicy ? 'Submittingâ€¦' : 'Review policy replacement'}</Text>
         </Pressable>
       </Panel>
     </AppScreen>
@@ -322,7 +404,17 @@ const styles = StyleSheet.create({
   notice: { gap: 4, padding: spacing.md, borderWidth: 1, borderColor: colors.warningInk, borderRadius: 12, backgroundColor: colors.warning },
   noticeTitle: { color: colors.warningInk, fontWeight: '800', fontSize: 13 },
   sectionTitle: { color: colors.navy, fontSize: 16, fontWeight: '800' },
-  group: { gap: spacing.xs },
+  beneficiaryList: { gap: spacing.xs, marginTop: spacing.sm },
+  beneficiaryCard: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, padding: spacing.md, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  beneficiaryCopy: { flex: 1, gap: 3 },
+  beneficiaryName: { color: colors.navy, fontSize: 14, fontWeight: '800' },
+  beneficiaryArrow: { color: colors.teal, fontSize: 24, fontWeight: '600' },
+  modalBackdrop: { flex: 1, justifyContent: 'center', padding: spacing.md, backgroundColor: 'rgba(15, 34, 54, 0.45)' },
+  beneficiaryModal: { maxHeight: '92%', gap: spacing.sm, padding: spacing.md, borderRadius: 18, backgroundColor: colors.canvas },
+  modalHeading: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  closeButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: colors.surface },
+  closeText: { color: colors.navy, fontSize: 24, lineHeight: 26 },
+  modalScroll: { flexShrink: 1 },
   fieldLabel: { marginTop: spacing.sm, color: colors.ink, fontSize: 12, fontWeight: '700' },
   help: { color: colors.muted, fontSize: 11, lineHeight: 16 },
   error: { color: colors.danger, fontSize: 12, lineHeight: 17 },
@@ -334,8 +426,11 @@ const styles = StyleSheet.create({
   choiceText: { color: colors.ink, fontSize: 11, fontWeight: '700' },
   choiceTextSelected: { color: colors.teal },
   permissionChoice: { gap: 3, padding: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.surface },
-  daysRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  daysInput: { minWidth: 88, minHeight: 40, paddingHorizontal: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: 10, color: colors.ink, textAlign: 'center' },
+  statusBlock: { gap: spacing.xs, padding: spacing.sm, borderRadius: 12, backgroundColor: colors.neutral },
+  statusText: { color: colors.navy, fontSize: 12, fontWeight: '700' },
+  settingsLink: { minHeight: 44, justifyContent: 'center' },
+  summaryBlock: { gap: spacing.xs, padding: spacing.sm, borderRadius: 12, backgroundColor: colors.neutral },
+  summaryText: { color: colors.ink, fontSize: 12, lineHeight: 18 },
   advancedToggle: { minHeight: 42, justifyContent: 'center' },
   advancedText: { color: colors.teal, fontSize: 12, fontWeight: '700' },
   source: { padding: spacing.sm, borderRadius: 10, backgroundColor: colors.neutral, color: colors.ink, fontFamily: 'monospace', fontSize: 11, lineHeight: 17 },

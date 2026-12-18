@@ -52,10 +52,10 @@ export type PolicyBuilderValues = {
   accessLevel: PolicyAccessLevel
   deniedLevel: PolicyAccessLevel
   selector: PolicySelector
-  custodianId: string
-  unavailableDays: string
-  trusteeId: string
-  writingMode: 'verbatim' | 'light_fix' | 'review'
+  custodianId?: string
+  unavailableDays?: string
+  trusteeId?: string
+  writingMode?: 'verbatim' | 'light_fix' | 'review'
 }
 
 function policySelectorSource(selector: PolicySelector): string {
@@ -87,14 +87,16 @@ export function buildPolicySource(values: PolicyBuilderValues): string {
 
   if (values.custodianId) {
     if (!isPolicyPersonId(values.custodianId)) throw new Error('Select a registered custodian.')
-    if (!/^\d+$/.test(values.unavailableDays)) throw new Error('Enter a whole number of unavailable days.')
+    if (values.unavailableDays === undefined || !/^\d+$/.test(values.unavailableDays)) {
+      throw new Error('Enter a whole number of unavailable days.')
+    }
     lines.push(`custodian ${values.custodianId} after ${values.unavailableDays} days unavailable`)
   }
   if (values.trusteeId) {
     if (!isPolicyPersonId(values.trusteeId)) throw new Error('Select a registered trustee.')
     lines.push(`trustee is ${values.trusteeId}`)
   }
-  lines.push(`default writing ${values.writingMode}`)
+  if (values.writingMode) lines.push(`default writing ${values.writingMode}`)
   return `${lines.join('\n')}\n`
 }
 

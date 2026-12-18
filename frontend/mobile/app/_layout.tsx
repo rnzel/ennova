@@ -31,6 +31,10 @@ export default function RootLayout() {
             <Stack.Screen name="entries/[id]" />
             <Stack.Screen name="assistant" />
             <Stack.Screen name="settings" />
+            <Stack.Screen name="trustee" />
+            <Stack.Screen name="inbox" />
+            <Stack.Screen name="inbox/[ownerId]/[entryId]" />
+            <Stack.Screen name="notifications" />
             <Stack.Screen name="beneficiary" />
           </Stack>
         </View>

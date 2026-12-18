@@ -162,6 +162,7 @@ def test_six_maria_scenarios_end_to_end_with_scripted_model(
         GroundedQAService, "_execute_tool", capture_tool_result
     )
 
+
     existence_model = FakeModelClient(
         (
             ModelResponse(
@@ -320,6 +321,37 @@ def test_six_maria_scenarios_end_to_end_with_scripted_model(
     assert nora_model.prompts == []
 
 
+def test_grounded_retrieval_applies_both_beneficiary_scopes(grounded_sample):
+    selected_facts = replace(
+        grounded_sample.app_facts,
+        beneficiary_scopes=(("maria", "MENTIONED_ONLY"), ("nora", "MENTIONED_ONLY")),
+        selected_beneficiaries=(("e_family", "maria"),),
+    )
+    selected_sample = replace(grounded_sample, app_facts=selected_facts)
+    mentioned_model = FakeModelClient((
+        ModelResponse("", tool_calls=(ToolCall("search_entries", {"query": "family"}),)),
+        ModelResponse("Found it.", ("e_family",)),
+    ))
+    _answer(selected_sample, "What happened with family?", mentioned_model)
+    mention_tool_prompt = mentioned_model.prompts[1].messages[-1].content
+    assert "e_family" in mention_tool_prompt
+    assert "e_family_2" not in mention_tool_prompt
+
+    all_facts = replace(
+        selected_facts,
+        beneficiary_scopes=(("maria", "ALL_ENTRIES"), ("nora", "MENTIONED_ONLY")),
+    )
+    all_sample = replace(grounded_sample, app_facts=all_facts)
+    all_model = FakeModelClient((
+        ModelResponse("", tool_calls=(ToolCall("search_entries", {"query": "family"}),)),
+        ModelResponse("Found them.", ("e_family", "e_family_2")),
+    ))
+    _answer(all_sample, "What happened with family?", all_model)
+    all_tool_prompt = all_model.prompts[1].messages[-1].content
+    assert "e_family" in all_tool_prompt
+    assert "e_family_2" in all_tool_prompt
+
+
 def test_letter_status_released_iff_verbatim_access_is_allowed(
     grounded_sample: GroundedSample,
 ):
@@ -471,6 +503,7 @@ def test_unavailable_letter_titles_are_identical_and_never_reach_model(
         sample.owner_id,
         records,
         ("Maria", "Nora", "Roberto"),
+        beneficiary_scopes=(("maria", "ALL_ENTRIES"), ("nora", "ALL_ENTRIES"), ("roberto", "ALL_ENTRIES")),
         death_triggered=True,
         policy_frozen=True,
     )
@@ -478,6 +511,7 @@ def test_unavailable_letter_titles_are_identical_and_never_reach_model(
     policy = (
         "protocol maria:\n"
         "    may see existence of entries mentioning maria\n"
+        '    may see existence of entries tagged "Letters"\n'
         '    may read summary of entries tagged "family"\n'
         "protocol nora:\n"
         "    may see existence of entries mentioning nora\n"
@@ -1046,6 +1080,7 @@ def test_different_names_tags_owner_and_letter_title_keep_access_behavior(
         owner_id,
         records,
         ("Leo", "Samira"),
+        beneficiary_scopes=(("leo", "ALL_ENTRIES"), ("samira", "ALL_ENTRIES")),
         death_triggered=True,
         policy_frozen=True,
     )

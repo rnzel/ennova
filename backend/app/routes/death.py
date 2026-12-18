@@ -5,6 +5,7 @@ from __future__ import annotations
 from flask import Blueprint, current_app, jsonify
 
 from app.domain.accounts import AccountRole
+from app.services.api_state import InMemoryApiState
 from app.routes.common import (
     account_or_remote_key,
     bearer_required,
@@ -33,11 +34,17 @@ def trigger():
         body.get("confirmation", ""),
         CONFIRMATION,
     )
-    state.trigger(account.owner_id)
-    state.add_audit(
-        current_app.extensions["audit_record"](
+    triggered_at = current_app.extensions["clock"]()
+    state.trigger(
+        account.owner_id,
+        triggered_at=triggered_at,
+        audit_record=current_app.extensions["audit_record"](
             account.account_id, account.owner_id, "death_trigger",
-            "accepted", current_app.extensions["clock"]()
-        )
+            "accepted", triggered_at
+        ),
     )
+    if isinstance(state, InMemoryApiState):
+        current_app.extensions["dead_man_switch_service"].mark_reports_triggered(
+            account.owner_id, triggered_at
+        )
     return jsonify({"death_triggered": True, "policy_frozen": True}), 200
